@@ -633,11 +633,13 @@ class AgnesClient:
         n: int = 1,
         model: str = IMAGE_MODEL,
         ratio: Optional[str] = None,
+        response_format: str = "url",
     ) -> List[Image.Image]:
         """Generate images via the Agnes image generation API.
 
         size: 官方推荐档位 "1K"/"2K"/"3K"/"4K"（也兼容 "WxH" 历史精确尺寸）。
         ratio: 与档位式 size 配合的宽高比（如 "16:9"、"2:3"），官方推荐用法。
+        response_format: "url"（默认，官方返回 URL）或 "b64_json"（官方直接返回 Base64）。
         """
         url = f"{self.base_url}/images/generations"
         payload = {
@@ -650,7 +652,7 @@ class AgnesClient:
             payload["ratio"] = ratio
 
         # 官方要求：response_format 必须放 extra_body，不要放顶层
-        extra = {"response_format": "url"}
+        extra = {"response_format": response_format if response_format in ("url", "b64_json") else "url"}
         if mode == "img2img" and reference_images:
             image_uris = [pil_to_base64_uri(img) for img in reference_images]
             extra["image"] = image_uris

@@ -99,7 +99,7 @@ class AgnesTextToImage:
                 }),
                 "quality": (["1K", "2K", "3K", "4K"], {
                     "default": "1K",
-                    "tooltip": "图片分辨率档位（与宽高比配合）。1K/2K/3K/4K，输出尺寸见官方尺寸表",
+                    "tooltip": "图片分辨率档位（与宽高比配合）。1K/2K/3K/4K，当前全部免费。\n注意：官方不原生支持 1920x1080 等精确尺寸，会被标准化（如 16:9 的 1K 输出为 1312x736）；如需 1080p 素材请用 2K + 16:9 生成后再裁剪",
                 }),
                 "aspect_ratio": (ASPECT_RATIOS, {
                     "default": "1:1",
@@ -112,6 +112,10 @@ class AgnesTextToImage:
                     "step": 1,
                     "tooltip": "要生成的图片数量（越多耗时越长）",
                 }),
+                "output_format": (["url", "b64_json"], {
+                    "default": "url",
+                    "tooltip": "官方输出格式：\nurl - 返回图片 URL 后下载（默认，兼容性最好）\nb64_json - 直接返回 Base64 解码（更快更稳，不依赖 URL 下载）",
+                }),
             },
         }
 
@@ -123,6 +127,7 @@ class AgnesTextToImage:
         quality: str = "1K",
         aspect_ratio: str = "1:1",
         n: int = 1,
+        output_format: str = "url",
     ):
         if not prompt.strip():
             raise ValueError("Prompt is empty. Please provide an image description.")
@@ -144,6 +149,7 @@ class AgnesTextToImage:
             ratio=aspect_ratio,
             n=n,
             model=model,
+            response_format=output_format,
         )
 
         if not pil_images:
