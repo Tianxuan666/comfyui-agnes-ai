@@ -10,12 +10,14 @@ Supports quality (1K/2K/4K) and aspect ratio selection.
 import torch
 
 from ..api import (
-    AgnesClient,
+    get_client,
     get_api_key,
     IMAGE_MODEL,
     AVAILABLE_IMAGE_MODELS,
     tensor_to_pil,
     pil_to_tensor,
+    get_available_models,
+    get_model_default,
 )
 
 # Quality → short-side pixels
@@ -81,54 +83,54 @@ class AgnesImageToImage:
                 "api_key": ("STRING", {
                     "multiline": False,
                     "default": "",
-                    "placeholder": "sk-...",
-                    "tooltip": "Your Agnes AI API key",
+                    "placeholder": "请输入 Agnes AI API Key",
+                    "tooltip": "图片专用 API Key（可留空，自动读取配置节点里的图片 Key / 通用 Key）",
                 }),
                 "image": ("IMAGE", {
-                    "tooltip": "Primary reference image for editing",
+                    "tooltip": "用于编辑的主参考图片",
                 }),
                 "prompt": ("STRING", {
                     "multiline": True,
                     "default": "",
-                    "placeholder": "Make it look like a watercolor painting...",
-                    "tooltip": "Description of the desired transformation",
+                    "placeholder": "例如：把它改成水彩画风格...",
+                    "tooltip": "想要的图像转换描述",
                 }),
-                "model": (AVAILABLE_IMAGE_MODELS, {
-                    "default": IMAGE_MODEL,
-                    "tooltip": "Image generation model",
+                "model": (get_available_models("image"), {
+                    "default": get_model_default("image"),
+                    "tooltip": "图片生成模型",
                 }),
                 "quality": (["1K", "2K", "4K"], {
                     "default": "1K",
-                    "tooltip": "Image quality / short-side resolution. 1K=1024px, 2K=2048px, 4K=4096px",
+                    "tooltip": "图片质量 / 短边分辨率。1K=1024px，2K=2048px，4K=4096px",
                 }),
                 "aspect_ratio": (ASPECT_RATIOS, {
                     "default": "1:1",
-                    "tooltip": "Output aspect ratio (width:height). E.g. 16:9 for widescreen, 2:3 for portrait",
+                    "tooltip": "输出宽高比（宽:高）。例如 16:9 横屏，2:3 竖屏",
                 }),
                 "strength": ("FLOAT", {
                     "default": 0.75,
                     "min": 0.0,
                     "max": 1.0,
                     "step": 0.05,
-                    "tooltip": "How much to change from the original (higher = more creative freedom)",
+                    "tooltip": "相对原图的变化幅度（越高越有创作空间）",
                 }),
                 "n": ("INT", {
                     "default": 1,
                     "min": 1,
                     "max": 4,
                     "step": 1,
-                    "tooltip": "Number of images to generate",
+                    "tooltip": "要生成的图片数量",
                 }),
             },
             "optional": {
                 "reference_image_2": ("IMAGE", {
-                    "tooltip": "Additional reference image (multi-image input)",
+                    "tooltip": "额外参考图（多图输入）",
                 }),
                 "reference_image_3": ("IMAGE", {
-                    "tooltip": "Additional reference image (multi-image input)",
+                    "tooltip": "额外参考图（多图输入）",
                 }),
                 "reference_image_4": ("IMAGE", {
-                    "tooltip": "Additional reference image (multi-image input)",
+                    "tooltip": "额外参考图（多图输入）",
                 }),
             },
         }
@@ -149,7 +151,7 @@ class AgnesImageToImage:
     ):
         # Runtime fallback: try config file if widget value is empty
         if not api_key.strip():
-            api_key = get_api_key()
+            api_key = get_api_key("image")
         if not api_key.strip():
             raise ValueError("API key is required.")
         if not prompt.strip():
@@ -173,7 +175,7 @@ class AgnesImageToImage:
                 f"Lower strength means stay closer to the original.]"
             )
 
-        client = AgnesClient(api_key)
+        client = get_client("image", api_key)
         pil_images = client.generate_image(
             prompt=full_prompt,
             mode="img2img",

@@ -8,11 +8,13 @@ Supports quality (1K/2K/4K) and aspect ratio selection.
 import torch
 
 from ..api import (
-    AgnesClient,
+    get_client,
     get_api_key,
     IMAGE_MODEL,
     AVAILABLE_IMAGE_MODELS,
     pil_to_tensor,
+    get_available_models,
+    get_model_default,
 )
 
 # Quality → short-side pixels
@@ -81,33 +83,33 @@ class AgnesTextToImage:
                 "api_key": ("STRING", {
                     "multiline": False,
                     "default": "",
-                    "placeholder": "sk-...",
-                    "tooltip": "Your Agnes AI API key",
+                    "placeholder": "请输入 Agnes AI API Key",
+                    "tooltip": "图片专用 API Key（可留空，自动读取配置节点里的图片 Key / 通用 Key）",
                 }),
                 "prompt": ("STRING", {
                     "multiline": True,
                     "default": "",
-                    "placeholder": "A beautiful sunset over mountains...",
-                    "tooltip": "Text description of the image to generate",
+                    "placeholder": "例如：群山上空的美丽日落...",
+                    "tooltip": "要生成图片的文本描述",
                 }),
-                "model": (AVAILABLE_IMAGE_MODELS, {
-                    "default": IMAGE_MODEL,
-                    "tooltip": "Image generation model",
+                "model": (get_available_models("image"), {
+                    "default": get_model_default("image"),
+                    "tooltip": "图片生成模型",
                 }),
                 "quality": (["1K", "2K", "4K"], {
                     "default": "1K",
-                    "tooltip": "Image quality / short-side resolution. 1K=1024px, 2K=2048px, 4K=4096px",
+                    "tooltip": "图片质量 / 短边分辨率。1K=1024px，2K=2048px，4K=4096px",
                 }),
                 "aspect_ratio": (ASPECT_RATIOS, {
                     "default": "1:1",
-                    "tooltip": "Output aspect ratio (width:height). E.g. 16:9 for widescreen, 2:3 for portrait",
+                    "tooltip": "输出宽高比（宽:高）。例如 16:9 横屏，2:3 竖屏",
                 }),
                 "n": ("INT", {
                     "default": 1,
                     "min": 1,
                     "max": 4,
                     "step": 1,
-                    "tooltip": "Number of images to generate (more takes longer)",
+                    "tooltip": "要生成的图片数量（越多耗时越长）",
                 }),
             },
         }
@@ -126,13 +128,13 @@ class AgnesTextToImage:
 
         # Runtime fallback: try config file if widget value is empty
         if not api_key.strip():
-            api_key = get_api_key()
+            api_key = get_api_key("image")
         if not api_key.strip():
             raise ValueError("API key is required.")
 
         size = compute_size(quality, aspect_ratio)
 
-        client = AgnesClient(api_key)
+        client = get_client("image", api_key)
         pil_images = client.generate_image(
             prompt=prompt.strip(),
             mode="text2img",

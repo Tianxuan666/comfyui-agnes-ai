@@ -4,14 +4,23 @@ Agnes AI API Client
 Wrapper for all Agnes AI API endpoints.
 
 Endpoints:
-- Chat Completions:  POST /v1/chat/completions
-- Image Generation:  POST /v1/images/generations
-- Video Generation:  POST /v1/video/generations (async with polling)
+- Chat Completions:  POST {base}/chat/completions
+- Image Generation:  POST {base}/images/generations
+- Model List:        GET  {base}/models
+- Video Generation:  POST {base}/videos (submit), GET {root}/agnesapi?video_id=... (poll result)
 
-Supported Models:
-- agnes-2.0-flash        : LLM chat / vision
-- agnes-image-2.1-flash  : Text-to-image, image-to-image
-- agnes-video-v2.0      : Text-to-video, image-to-video
+Supported Models (defaults, can be changed per node / via /v1/models list):
+- agnes-2.5-flash          : LLM chat / vision
+- agnes-image-2.5-flash    : Text-to-image, image-to-image
+- agnes-video-2.5-flash    : Text-to-video, image-to-video (seconds / 720P style)
+- agnes-video-v2.0         : legacy video (num_frames / width-height style)
+
+Multi-key support:
+- chat_api_key  : used by LLM chat / image reverse nodes
+- image_api_key : used by image generation nodes
+- video_api_key : used by video generation nodes
+- api_key       : general fallback (also env AGNES_API_KEY)
+- base_url      : custom API endpoint (also env AGNES_API_BASE)
 """
 
 import base64
@@ -51,20 +60,42 @@ def _get_np():
 # Constants
 # ---------------------------------------------------------------------------
 
-BASE_URL = "https://apihub.agnes-ai.com/v1"
+DEFAULT_BASE_URL = "https://apihub.agnes-ai.com/v1"
 
-CHAT_MODEL = "agnes-2.0-flash"
-IMAGE_MODEL = "agnes-image-2.1-flash"
-VIDEO_MODEL = "agnes-video-v2.0"
+CHAT_MODEL = "agnes-2.5-flash"
+IMAGE_MODEL = "agnes-image-2.5-flash"
+VIDEO_MODEL = "agnes-video-2.5-flash"
+LEGACY_VIDEO_MODEL = "agnes-video-v2.0"
 
 DEFAULT_SIZE = "1024x1024"
 DEFAULT_VIDEO_FRAMES = 121
 DEFAULT_VIDEO_FPS = 24
 VIDEO_TIMEOUT = 600  # video generation can take 2-5 minutes
 
-AVAILABLE_CHAT_MODELS = [CHAT_MODEL]
-AVAILABLE_IMAGE_MODELS = [IMAGE_MODEL]
-AVAILABLE_VIDEO_MODELS = [VIDEO_MODEL]
+# Purpose → config key prefix
+PURPOSE_KEYS = {
+    "chat": "chat_api_key",
+    "image": "image_api_key",
+    "video": "video_api_key",
+}
+
+DEFAULT_MODELS = {
+    "chat": [CHAT_MODEL, "agnes-2.0-flash"],
+    "image": [IMAGE_MODEL, "agnes-image-2.1-flash", "agnes-image-2.0-flash"],
+    "video": [VIDEO_MODEL, LEGACY_VIDEO_MODEL, "agnes-video-2.5"],
+}
+
+# quality → 2.5 style size token
+V25_SIZE_MAP = {"1K": "720P", "2K": "960P", "4K": "2K"}
+
+# aspect ratios unsupported by 2.5-style video API → nearest supported
+V25_ASPECT_FIX = {
+    "2:3": "3:4",
+    "4:5": "3:4",
+    "3:2": "4:3",
+    "5:4": "4:3",
+    "9:21": "21:9",
+}
 
 MIME_MAP = {
     "png": "image/png",
@@ -148,6 +179,236 @@ def download_url_to_bytes(url: str, timeout: int = 120) -> Optional[bytes]:
 
 
 # ---------------------------------------------------------------------------
+# Config file helpers (api_key_config.json in plugin root)
+# ---------------------------------------------------------------------------
+
+_PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_API_KEY_CONFIG_FILE = os.path.join(_PLUGIN_DIR, "api_key_config.json")
+
+_GLOBAL_CONFIG: Dict[str, Any] = {
+    "base_url": os.environ.get("AGNES_API_BASE", ""),
+    "api_key": os.environ.get("AGNES_API_KEY", ""),
+    "chat_api_key": "",
+    "image_api_key": "",
+    "video_api_key": "",
+    "chat_model": CHAT_MODEL,
+    "image_model": IMAGE_MODEL,
+    "video_model": VIDEO_MODEL,
+}
+
+# In-memory model list cache (fetched from /v1/models)
+_MODELS_CACHE: List[str] = []
+
+
+def _load_config_from_file() -> Dict[str, Any]:
+    """Try to load the plugin config from api_key_config.json."""
+    try:
+        if os.path.exists(_API_KEY_CONFIG_FILE):
+            with open(_API_KEY_CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {}
+
+
+def save_config_file(config_data: Dict[str, Any]) -> bool:
+    """Persist config data to api_key_config.json. Returns True on success."""
+    try:
+        os.makedirs(os.path.dirname(_API_KEY_CONFIG_FILE), exist_ok=True)
+        with open(_API_KEY_CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(config_data, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
+
+
+def _merge_config_into_global() -> None:
+    """Merge config-file values into the in-memory global config (env wins)."""
+    loaded = _load_config_from_file()
+    if not isinstance(loaded, dict):
+        return
+    # base_url: env > file > default
+    if not _GLOBAL_CONFIG.get("base_url"):
+        _GLOBAL_CONFIG["base_url"] = loaded.get("base_url", "")
+    # api_key: env > file
+    if not _GLOBAL_CONFIG.get("api_key"):
+        _GLOBAL_CONFIG["api_key"] = loaded.get("api_key", "")
+    for purp, cfg_key in PURPOSE_KEYS.items():
+        if not _GLOBAL_CONFIG.get(cfg_key):
+            _GLOBAL_CONFIG[cfg_key] = loaded.get(cfg_key, "")
+    for purp in ("chat", "image", "video"):
+        fk = f"{purp}_model"
+        if loaded.get(fk):
+            _GLOBAL_CONFIG[fk] = loaded.get(fk)
+
+
+def get_base_url() -> str:
+    """Get the API base URL. Priority: env AGNES_API_BASE > config file > default."""
+    url = (_GLOBAL_CONFIG.get("base_url") or "").strip()
+    if not url:
+        loaded = _load_config_from_file()
+        url = (loaded.get("base_url") or "").strip()
+    if not url:
+        url = DEFAULT_BASE_URL
+    return url.rstrip("/")
+
+
+def set_base_url(url: str) -> None:
+    _GLOBAL_CONFIG["base_url"] = (url or "").strip()
+
+
+def get_video_status_url() -> str:
+    """Derive the async video status endpoint from base_url (root domain + /agnesapi)."""
+    base = get_base_url()
+    if base.endswith("/v1"):
+        base = base[:-3]
+    return base.rstrip("/") + "/agnesapi"
+
+
+def get_api_key(purpose: Optional[str] = None) -> str:
+    """
+    Get the API key for a given purpose.
+    Priority: purpose-specific config key (chat/image/video) > general api_key > env.
+    """
+    loaded = _load_config_from_file()
+    if purpose in PURPOSE_KEYS:
+        cfg_key = PURPOSE_KEYS[purpose]
+        key = (_GLOBAL_CONFIG.get(cfg_key) or "").strip()
+        if not key:
+            key = (loaded.get(cfg_key) or "").strip()
+        if key:
+            return key
+    key = (_GLOBAL_CONFIG.get("api_key") or "").strip()
+    if not key:
+        key = (loaded.get("api_key") or "").strip()
+    return key or ""
+
+
+def set_api_key(key: str) -> None:
+    _GLOBAL_CONFIG["api_key"] = key
+
+
+def get_purpose_key(purpose: str) -> str:
+    """Alias of get_api_key for a specific purpose."""
+    return get_api_key(purpose)
+
+
+def get_model_default(purpose: str = "chat") -> str:
+    fk = f"{purpose}_model"
+    val = (_GLOBAL_CONFIG.get(fk) or "").strip()
+    if not val:
+        val = (DEFAULT_MODELS.get(purpose) or [CHAT_MODEL])[0]
+    return val
+
+
+def set_model_default(purpose: str, model: str) -> None:
+    fk = f"{purpose}_model"
+    if model:
+        _GLOBAL_CONFIG[fk] = model
+
+
+# ---------------------------------------------------------------------------
+# Model list (from GET {base}/models)
+# ---------------------------------------------------------------------------
+
+def _model_matches_purpose(model_id: str, purpose: str) -> bool:
+    mid = (model_id or "").lower()
+    if "image" in mid:
+        return purpose == "image"
+    if "video" in mid:
+        return purpose == "video"
+    return purpose == "chat"  # everything else is treated as a text model
+
+
+def _load_models_from_config() -> List[str]:
+    """Read the cached model list from api_key_config.json (if any)."""
+    global _MODELS_CACHE
+    if _MODELS_CACHE:
+        return _MODELS_CACHE
+    loaded = _load_config_from_file()
+    models = loaded.get("models") or []
+    if isinstance(models, list):
+        _MODELS_CACHE = [m for m in models if isinstance(m, str) and m]
+    return _MODELS_CACHE
+
+
+# 模块加载时合并一次配置文件（需在 _load_models_from_config 定义之后）
+_merge_config_into_global()
+
+
+def fetch_models_list(key: Optional[str] = None, base_url: Optional[str] = None,
+                      force: bool = False) -> List[str]:
+    """
+    Fetch the model list from {base}/models and cache it into the config file.
+
+    Returns the model id list (empty on failure — callers should fall back
+    to the built-in defaults).
+    """
+    global _MODELS_CACHE
+    if not force and _MODELS_CACHE:
+        return _MODELS_CACHE
+
+    key = key or get_api_key("chat") or get_api_key()
+    base = (base_url or get_base_url()).rstrip("/")
+    if not key:
+        return []
+
+    url = f"{base}/models"
+    try:
+        resp = requests.get(
+            url,
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            timeout=20,
+        )
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+    except Exception:
+        return []
+
+    models: List[str] = []
+    raw = data.get("data", data) if isinstance(data, dict) else data
+    if isinstance(raw, list):
+        for m in raw:
+            mid = m.get("id") if isinstance(m, dict) else m
+            if isinstance(mid, str) and mid:
+                models.append(mid)
+
+    # Cache into config file so dropdowns can read it offline.
+    if models:
+        _MODELS_CACHE = models
+        loaded = _load_config_from_file()
+        loaded["models"] = models
+        loaded["models_fetched_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        save_config_file(loaded)
+    return models
+
+
+def get_available_models(purpose: str = "chat") -> List[str]:
+    """
+    Get the dropdown model list for a purpose.
+    Merge: cached /v1/models list + built-in defaults (dedup, purpose-filtered).
+    """
+    defaults = DEFAULT_MODELS.get(purpose, [CHAT_MODEL])
+    cached = _load_models_from_config()
+    merged: List[str] = []
+    for mid in list(cached) + list(defaults):
+        if _model_matches_purpose(mid, purpose) and mid not in merged:
+            merged.append(mid)
+    if not merged:
+        merged = defaults
+    return merged
+
+
+# 向后兼容别名：节点模块引用旧的模型列表常量（模块加载时计算一次）
+AVAILABLE_CHAT_MODELS = get_available_models("chat")
+AVAILABLE_IMAGE_MODELS = get_available_models("image")
+AVAILABLE_VIDEO_MODELS = get_available_models("video")
+
+
+# ---------------------------------------------------------------------------
 # API Client
 # ---------------------------------------------------------------------------
 
@@ -159,11 +420,12 @@ class AgnesClient:
     _MAX_RETRIES = 3
     _RETRY_BASE_DELAY = 3  # seconds (exponential backoff: 3, 6, 12)
 
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str, base_url: Optional[str] = None):
         self.api_key = api_key
+        self.base_url = (base_url or get_base_url()).rstrip("/")
         self.session = requests.Session()
         self.session.headers.update({
-            "Authorization": api_key,
+            "Authorization": f"Bearer {api_key}" if not api_key.startswith("Bearer") else api_key,
             "Content-Type": "application/json",
         })
 
@@ -283,7 +545,7 @@ class AgnesClient:
         stream: bool = False,
     ) -> str:
         """Call the chat completions endpoint."""
-        url = f"{BASE_URL}/chat/completions"
+        url = f"{self.base_url}/chat/completions"
         payload = {
             "model": model,
             "messages": messages,
@@ -313,7 +575,7 @@ class AgnesClient:
         model: str = IMAGE_MODEL,
     ) -> List[Image.Image]:
         """Generate images via the Agnes image generation API."""
-        url = f"{BASE_URL}/images/generations"
+        url = f"{self.base_url}/images/generations"
         payload = {
             "model": model,
             "prompt": prompt,
@@ -348,36 +610,109 @@ class AgnesClient:
     # Video Generation (async with polling)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _is_v25_style(model: str) -> bool:
+        """2.5-style video API uses seconds / size="720P" / aspect_ratio params."""
+        return bool(model) and model.startswith("agnes-video-2.5")
+
+    @staticmethod
+    def _fix_v25_aspect(aspect_ratio: str) -> str:
+        """Map unsupported aspect ratios to the nearest supported one."""
+        ar = (aspect_ratio or "16:9").strip()
+        return V25_ASPECT_FIX.get(ar, ar)
+
     def generate_video(
         self,
         prompt: str,
         mode: str = "text2video",
         reference_images: Optional[List[Image.Image]] = None,
         model: str = VIDEO_MODEL,
+        negative_prompt: Optional[str] = None,
+        extra_body_mode: Optional[str] = None,
         num_frames: int = DEFAULT_VIDEO_FRAMES,
         frame_rate: int = DEFAULT_VIDEO_FPS,
+        num_inference_steps: Optional[int] = None,
         seed: Optional[int] = None,
         size: Optional[str] = None,
+        quality: Optional[str] = None,
+        aspect_ratio: Optional[str] = None,
         max_wait: int = 600,
         output_dir: Optional[str] = None,
     ) -> Optional[str]:
         """
         Generate a video via the Agnes video generation API.
 
-        Endpoint: POST /v1/videos  →  GET /v1/videos/{task_id} (async polling)
+        Endpoint: POST /v1/videos  →  GET {root}/agnesapi?video_id=... (async polling)
+
+        Two API generations are handled automatically based on the model:
+        - agnes-video-2.5* (2.5 style): seconds / size="720P" / aspect_ratio / mode text|keyframe|reference
+        - others (v2.0 style): num_frames (8n+1) / frame_rate / width / height / extra_body.mode
 
         Args:
             prompt: Video description.
             mode: "text2video" or "img2video".
             reference_images: List of PIL Images for img2video.
-            model: Model identifier (agnes-video-v2.0).
-            num_frames: Frame count (must be 8n+1, max 441).
+            model: Model identifier.
+            negative_prompt: Optional negative prompt (v2.0 style only).
+            extra_body_mode: Optional keyframes flag (e.g. "keyframes").
+            num_frames: Frame count (must be 8n+1, max 441) — v2.0 style.
             frame_rate: Frame rate (fps).
-            seed: Optional random seed.
-            size: Output resolution as "WxH" string, e.g. "1152x768".
+            num_inference_steps: Optional inference steps (v2.0 style).
+            seed: Optional random seed (v2.0 style).
+            size: Output resolution "WxH" (v2.0 style).
+            quality: "1K"/"2K"/"4K" (2.5 style → "720P"/"960P"/"2K").
+            aspect_ratio: "W:H" (2.5 style).
             max_wait: Maximum seconds to wait for completion.
             output_dir: Directory to save the video.
         """
+        if self._is_v25_style(model):
+            return self._generate_video_v25(
+                prompt=prompt,
+                mode=mode,
+                reference_images=reference_images,
+                model=model,
+                num_frames=num_frames,
+                frame_rate=frame_rate,
+                quality=quality,
+                aspect_ratio=aspect_ratio,
+                max_wait=max_wait,
+                output_dir=output_dir,
+                extra_body_mode=extra_body_mode,
+            )
+        return self._generate_video_v20(
+            prompt=prompt,
+            mode=mode,
+            reference_images=reference_images,
+            model=model,
+            negative_prompt=negative_prompt,
+            extra_body_mode=extra_body_mode,
+            num_frames=num_frames,
+            frame_rate=frame_rate,
+            num_inference_steps=num_inference_steps,
+            seed=seed,
+            size=size,
+            max_wait=max_wait,
+            output_dir=output_dir,
+        )
+
+    # ---- v2.0 style (legacy) ----
+
+    def _generate_video_v20(
+        self,
+        prompt: str,
+        mode: str,
+        reference_images: Optional[List[Image.Image]],
+        model: str,
+        negative_prompt: Optional[str],
+        extra_body_mode: Optional[str],
+        num_frames: int,
+        frame_rate: int,
+        num_inference_steps: Optional[int],
+        seed: Optional[int],
+        size: Optional[str],
+        max_wait: int,
+        output_dir: Optional[str],
+    ) -> Optional[str]:
         # Validate num_frames
         if (num_frames - 1) % 8 != 0:
             raise ValueError("num_frames must satisfy (num_frames - 1) % 8 == 0")
@@ -396,57 +731,136 @@ class AgnesClient:
                 pass  # fall through, API will use defaults
 
         # --- Build submission payload ---
-        url = f"{BASE_URL}/videos"
+        url = f"{self.base_url}/videos"
         payload: Dict[str, Any] = {
             "model": model,
             "prompt": prompt,
             "num_frames": num_frames,
             "frame_rate": frame_rate,
         }
+        if negative_prompt and negative_prompt.strip():
+            payload["negative_prompt"] = negative_prompt.strip()
         if width is not None:
             payload["width"] = width
         if height is not None:
             payload["height"] = height
         if seed is not None:
             payload["seed"] = seed
+        if num_inference_steps is not None:
+            payload["num_inference_steps"] = num_inference_steps
 
         # Image-to-video: single image or multi-image via extra_body
         if mode == "img2video" and reference_images:
+            payload["mode"] = "ti2vid"
             image_uris = [pil_to_base64_raw(img) for img in reference_images]
             if len(image_uris) == 1:
                 payload["image"] = image_uris[0]
             else:
-                payload["extra_body"] = {
-                    "image": image_uris,
-                }
+                payload["extra_body"] = {"image": image_uris}
+            if extra_body_mode:
+                payload["mode"] = extra_body_mode
+                payload.setdefault("extra_body", {})
+                payload["extra_body"]["mode"] = extra_body_mode
 
-        # --- Submit task ---
+        return self._submit_and_poll(payload, model, max_wait, output_dir, mode)
+
+    # ---- 2.5 style (seconds / 720P / aspect_ratio) ----
+
+    def _generate_video_v25(
+        self,
+        prompt: str,
+        mode: str,
+        reference_images: Optional[List[Image.Image]],
+        model: str,
+        num_frames: int,
+        frame_rate: int,
+        quality: Optional[str],
+        aspect_ratio: Optional[str],
+        max_wait: int,
+        output_dir: Optional[str],
+        extra_body_mode: Optional[str] = None,
+    ) -> Optional[str]:
+        # --- Build submission payload ---
+        url = f"{self.base_url}/videos"
+        payload: Dict[str, Any] = {
+            "model": model,
+            "prompt": prompt,
+            "n": 1,
+        }
+        # size: flash is fixed "720P"; others support 720P/960P/2K
+        if model == "agnes-video-2.5-flash":
+            payload["size"] = "720P"
+        else:
+            payload["size"] = V25_SIZE_MAP.get(quality or "1K", "720P")
+        payload["aspect_ratio"] = self._fix_v25_aspect(aspect_ratio or "16:9")
+
+        # seconds: derived from frames/fps, clamped to "4"-"12"
+        seconds = int(round(num_frames / frame_rate)) if frame_rate else 5
+        seconds = max(4, min(12, seconds))
+        payload["seconds"] = str(seconds)
+
+        # mode: text / keyframe / reference
+        if reference_images:
+            image_uris = [pil_to_base64_uri(img) for img in reference_images[:5]]
+            if len(image_uris) >= 2 and extra_body_mode == "keyframes":
+                payload["mode"] = "keyframe"
+                payload["images"] = image_uris
+            else:
+                payload["mode"] = "reference"
+                payload["images"] = image_uris
+        else:
+            payload["mode"] = "text"
+
+        return self._submit_and_poll(payload, model, max_wait, output_dir, mode)
+
+    # ---- Shared submit + poll ----
+
+    def _submit_and_poll(self, payload: Dict[str, Any], model: str,
+                         max_wait: int, output_dir: Optional[str], mode: str) -> Optional[str]:
+        """Submit a video task and poll until completion (or timeout)."""
+        url = f"{self.base_url}/videos"
         resp = self._request_with_retry("POST", url, "Video", json_payload=payload, timeout=60)
         data = resp.json()
+        print(f"[Agnes Video] submit response = {data}")
 
-        task_id = data.get("id")
-        if not task_id:
-            raise RuntimeError(f"[Video 错误] 服务器未返回任务ID: {data}")
+        video_id = data.get("video_id")
+        if not video_id:
+            raise RuntimeError(f"[Video 错误] 服务器未返回 video_id: {data}")
+        print(f"[Agnes Video] video_id = {video_id}")
 
         # --- Poll for result ---
-        status_url = f"{BASE_URL}/videos/{task_id}"
-        poll_interval = 10
+        status_url = self._video_status_url()
+        poll_interval = 5
         elapsed = 0
+        attempt = 0
+        print(f"[Agnes Video] poll url = {status_url}?video_id={video_id}")
 
         while elapsed < max_wait:
+            attempt += 1
+            print(f"[Agnes Video] poll attempt {attempt}, waiting {poll_interval}s...")
             time.sleep(poll_interval)
             elapsed += poll_interval
 
             try:
-                status_resp = self.session.get(status_url, timeout=30)
+                params = {"video_id": video_id}
+                if self._is_v25_style(model):
+                    params["model_name"] = model
+                status_resp = self.session.get(
+                    status_url,
+                    params=params,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    timeout=30,
+                )
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
                 continue
 
             if status_resp.status_code != 200:
+                print(f"[Agnes Video] poll attempt {attempt} returned HTTP {status_resp.status_code}")
                 continue
 
             status_data = status_resp.json()
             state = status_data.get("status")
+            print(f"[Agnes Video] poll attempt {attempt} status = {state}")
 
             if state == "completed":
                 # Try multiple possible locations for the video URL
@@ -488,6 +902,7 @@ class AgnesClient:
                         f"[Video 错误] 任务状态为 completed，但未找到 video_url。\n"
                         f"API 原始响应: {resp_dump}"
                     )
+                print(f"[Agnes Video] video_url = {video_url}")
 
                 # Download and save
                 video_bytes = download_url_to_bytes(video_url, timeout=120)
@@ -497,7 +912,7 @@ class AgnesClient:
                 save_dir = output_dir if output_dir else tempfile.gettempdir()
                 os.makedirs(save_dir, exist_ok=True)
                 timestamp = int(time.time())
-                filename = f"agnes_video_{mode}_{timestamp}_{task_id[:8]}.mp4"
+                filename = f"agnes_video_{mode}_{timestamp}_{video_id[:8]}.mp4"
                 save_path = os.path.join(save_dir, filename)
                 with open(save_path, "wb") as f:
                     f.write(video_bytes)
@@ -519,9 +934,16 @@ class AgnesClient:
                 raise RuntimeError(f"[Video 错误] 视频生成失败: {error_msg}{hint}")
 
         raise TimeoutError(
-            f"[Video 错误] 视频生成超时（已等待 {max_wait} 秒，任务ID: {task_id}）。\n"
+            f"[Video 错误] 视频生成超时（已等待 {max_wait} 秒，video_id: {video_id}）。\n"
             f"建议：减少帧数或稍后重试。"
         )
+
+    def _video_status_url(self) -> str:
+        """Root-domain agnesapi endpoint derived from base_url."""
+        base = self.base_url
+        if base.endswith("/v1"):
+            base = base[:-3]
+        return base.rstrip("/") + "/agnesapi"
 
     # ------------------------------------------------------------------
     # Image Understanding / Reverse Prompt (via vision chat)
@@ -579,60 +1001,20 @@ class AgnesClient:
 
 
 # ---------------------------------------------------------------------------
-# Global state helper (shared across nodes)
+# Global state helpers (shared across nodes)
 # ---------------------------------------------------------------------------
 
-# Path to the persistent API key config file (in plugin root).
-_PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_API_KEY_CONFIG_FILE = os.path.join(_PLUGIN_DIR, "api_key_config.json")
-
-_GLOBAL_CONFIG: Dict[str, Any] = {
-    "api_key": os.environ.get("AGNES_API_KEY", ""),
-    "chat_model": CHAT_MODEL,
-    "image_model": IMAGE_MODEL,
-    "video_model": VIDEO_MODEL,
-}
-
-# Attempt to load API key from config file on module init.
-# Priority: env var > config file.
-def _load_key_from_config_file() -> str:
-    """Try to load the API key from the plugin's api_key_config.json."""
-    try:
-        if os.path.exists(_API_KEY_CONFIG_FILE):
-            with open(_API_KEY_CONFIG_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                return data.get("api_key", "")
-    except Exception:
-        pass
-    return ""
-
-# Load from config file if env var not set.
-if not _GLOBAL_CONFIG["api_key"]:
-    _GLOBAL_CONFIG["api_key"] = _load_key_from_config_file()
-
-
-def get_api_key() -> str:
-    """Get the current API key. Checks: env var → config file → fallback."""
-    key = _GLOBAL_CONFIG["api_key"]
-    if not key:
-        key = _load_key_from_config_file()
-        if key:
-            _GLOBAL_CONFIG["api_key"] = key
-    return key
-
-
-def set_api_key(key: str) -> None:
-    _GLOBAL_CONFIG["api_key"] = key
-
-
-def get_client() -> AgnesClient:
-    key = get_api_key()
+def get_client(purpose: str = "chat", api_key: Optional[str] = None) -> AgnesClient:
+    """
+    Build an AgnesClient using the purpose-specific key (or an explicit override).
+    """
+    key = (api_key or "").strip() or get_api_key(purpose)
     if not key:
         raise ValueError(
-            "Agnes API key is not set. Please provide your API key in the node settings.\n"
-            "Get a free key at: https://platform.agnes-ai.com/"
+            "未配置 Agnes API Key。请在「Agnes API Key Config」节点中填写对应用途的 API Key，"
+            "或在节点输入框直接填写（可留空自动使用配置）。"
         )
-    return AgnesClient(key)
+    return AgnesClient(key, base_url=get_base_url())
 
 
 def get_global_config() -> Dict[str, Any]:
@@ -641,3 +1023,8 @@ def get_global_config() -> Dict[str, Any]:
 
 def set_global_model(model_type: str, model_name: str) -> None:
     _GLOBAL_CONFIG[model_type] = model_name
+
+
+# Local reference for the module docstring URL (kept simple)
+BASE_URL = DEFAULT_BASE_URL  # backward-compatible alias
+VIDEO_STATUS_URL = ""  # computed at runtime via client._video_status_url()

@@ -14,12 +14,14 @@ import os
 from typing import Tuple
 
 from ..api import (
-    AgnesClient,
+    get_client,
     get_api_key,
     VIDEO_MODEL,
     AVAILABLE_VIDEO_MODELS,
     DEFAULT_VIDEO_FRAMES,
     DEFAULT_VIDEO_FPS,
+    get_available_models,
+    get_model_default,
 )
 
 # Quality → short-side pixels
@@ -42,6 +44,14 @@ ASPECT_RATIOS = [
     "16:9",
     "21:9",
 ]
+
+TARGET_DURATION_PRESETS = {
+    "custom": None,
+    "约 3 秒": (81, 24),
+    "约 5 秒": (121, 24),
+    "约 10 秒": (241, 24),
+    "约 18 秒": (441, 24),
+}
 
 # Try to get ComfyUI's output directory (available inside ComfyUI runtime).
 _COMFYUI_OUTPUT_DIR = None
@@ -123,54 +133,71 @@ class AgnesTextToVideo:
                 "api_key": ("STRING", {
                     "multiline": False,
                     "default": "",
-                    "placeholder": "sk-...",
-                    "tooltip": "Your Agnes AI API key",
+                    "placeholder": "请输入 Agnes AI API Key",
+                    "tooltip": "视频专用 API Key（可留空，自动读取配置节点里的视频 Key / 通用 Key）",
                 }),
                 "prompt": ("STRING", {
                     "multiline": True,
                     "default": "",
-                    "placeholder": "A cinematic drone shot flying over a misty forest at sunrise...",
-                    "tooltip": "Text description of the video to generate",
+                    "placeholder": "例如：清晨雾林上空的电影感航拍镜头...",
+                    "tooltip": "要生成的视频文本描述",
                 }),
-                "model": (AVAILABLE_VIDEO_MODELS, {
-                    "default": VIDEO_MODEL,
-                    "tooltip": "Video generation model",
+                "negative_prompt": ("STRING", {
+                    "multiline": True,
+                    "default": "",
+                    "placeholder": "例如：低质量，模糊，变形...",
+                    "tooltip": "可选负向提示词，用于避免不想要的内容",
+                }),
+                "model": (get_available_models("video"), {
+                    "default": get_model_default("video"),
+                    "tooltip": "视频生成模型",
                 }),
                 "quality": (["1K", "2K"], {
                     "default": "1K",
-                    "tooltip": "Video quality / short-side resolution. 1K=1024px, 2K=2048px",
+                    "tooltip": "视频质量 / 短边分辨率。1K=1024px，2K=2048px",
                 }),
                 "aspect_ratio": (ASPECT_RATIOS, {
                     "default": "16:9",
-                    "tooltip": "Output aspect ratio (width:height). E.g. 16:9 for widescreen, 9:16 for portrait",
+                    "tooltip": "输出宽高比（宽:高）。例如 16:9 横屏，9:16 竖屏",
+                }),
+                "target_duration": (list(TARGET_DURATION_PRESETS.keys()), {
+                    "default": "约 5 秒",
+                    "tooltip": "快速时长预设。选择 custom 可手动控制帧数和帧率",
                 }),
                 "num_frames": ("INT", {
                     "default": DEFAULT_VIDEO_FRAMES,
                     "min": 9,
                     "max": 441,
                     "step": 8,
-                    "tooltip": "Number of frames (must be 8n+1). 121=~5s @24fps, 241=~10s",
+                    "tooltip": "视频帧数（必须满足 8n+1）。121≈24fps 下 5 秒，241≈10 秒",
                 }),
                 "frame_rate": ("INT", {
                     "default": DEFAULT_VIDEO_FPS,
-                    "min": 8,
+                    "min": 1,
                     "max": 60,
                     "step": 1,
-                    "tooltip": "Frame rate in fps",
+                    "tooltip": "帧率，单位 fps",
+                }),
+                "num_inference_steps": ("INT", {
+                    "default": 20,
+                    "min": 1,
+                    "max": 100,
+                    "step": 1,
+                    "tooltip": "视频生成推理步数",
                 }),
                 "seed": ("INT", {
                     "default": 0,
                     "min": 0,
                     "max": 2147483647,
                     "step": 1,
-                    "tooltip": "Random seed (0 = random). Set to reuse for reproducible results.",
+                    "tooltip": "随机种子（0 表示随机）。设置后可复现结果。",
                 }),
                 "max_wait_seconds": ("INT", {
                     "default": 600,
                     "min": 60,
                     "max": 3600,
                     "step": 30,
-                    "tooltip": "Maximum time to wait for video generation (in seconds)",
+                    "tooltip": "等待视频生成的最长时间（秒）",
                 }),
             },
         }
@@ -179,11 +206,14 @@ class AgnesTextToVideo:
         self,
         api_key: str,
         prompt: str,
+        negative_prompt: str = "",
         model: str = VIDEO_MODEL,
         quality: str = "1K",
         aspect_ratio: str = "16:9",
+        target_duration: str = "约 5 秒",
         num_frames: int = DEFAULT_VIDEO_FRAMES,
         frame_rate: int = DEFAULT_VIDEO_FPS,
+        num_inference_steps: int = 20,
         seed: int = 0,
         max_wait_seconds: int = 600,
     ) -> Tuple:
@@ -192,23 +222,31 @@ class AgnesTextToVideo:
 
         # Runtime fallback: try config file if widget value is empty
         if not api_key.strip():
-            api_key = get_api_key()
+            api_key = get_api_key("video")
         if not api_key.strip():
             return _error("API key is required")
+
+        preset = TARGET_DURATION_PRESETS.get(target_duration)
+        if preset is not None:
+            num_frames, frame_rate = preset
 
         size = compute_size(quality, aspect_ratio)
         output_dir = _get_output_dir()
 
         try:
-            client = AgnesClient(api_key)
+            client = get_client("video", api_key)
             video_path = client.generate_video(
                 prompt=prompt.strip(),
                 mode="text2video",
                 model=model,
+                negative_prompt=negative_prompt,
                 num_frames=num_frames,
                 frame_rate=frame_rate,
+                num_inference_steps=num_inference_steps,
                 seed=seed if seed > 0 else None,
                 size=size,
+                quality=quality,
+                aspect_ratio=aspect_ratio,
                 max_wait=max_wait_seconds,
                 output_dir=output_dir,
             )

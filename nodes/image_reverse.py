@@ -7,7 +7,7 @@ that describes the image. Uses Agnes-2.0-Flash vision capability.
 
 from typing import Tuple
 
-from ..api import AgnesClient, get_api_key, CHAT_MODEL, AVAILABLE_CHAT_MODELS, tensor_to_pil
+from ..api import get_client, get_api_key, get_available_models, get_model_default, CHAT_MODEL, tensor_to_pil
 
 
 class AgnesImageReverse:
@@ -25,15 +25,15 @@ class AgnesImageReverse:
                 "api_key": ("STRING", {
                     "multiline": False,
                     "default": "",
-                    "placeholder": "sk-...",
-                    "tooltip": "Your Agnes AI API key",
+                    "placeholder": "请输入 Agnes AI API Key",
+                    "tooltip": "聊天专用 API Key（可留空，自动读取配置）",
                 }),
                 "image": ("IMAGE", {
-                    "tooltip": "Input image to analyze for prompt generation",
+                    "tooltip": "用于分析并生成提示词的输入图片",
                 }),
-                "model": (AVAILABLE_CHAT_MODELS, {
-                    "default": CHAT_MODEL,
-                    "tooltip": "Vision-capable model for image analysis",
+                "model": (get_available_models("chat"), {
+                    "default": get_model_default("chat"),
+                    "tooltip": "用于图片分析的视觉模型",
                 }),
             },
         }
@@ -41,7 +41,7 @@ class AgnesImageReverse:
     def reverse(self, api_key: str, image, model: str = CHAT_MODEL) -> Tuple[str, str]:
         # Runtime fallback: try config file if widget value is empty
         if not api_key.strip():
-            api_key = get_api_key()
+            api_key = get_api_key("chat")
         if not api_key.strip():
             err = "[Error: API key is required]"
             return (err, err)
@@ -50,7 +50,7 @@ class AgnesImageReverse:
             # Convert ComfyUI tensor to PIL
             pil_img = tensor_to_pil(image)
 
-            client = AgnesClient(api_key)
+            client = get_client("chat", api_key)
 
             # Generate detailed prompt
             detailed = client.reverse_prompt(pil_img, model=model, detail="detailed")

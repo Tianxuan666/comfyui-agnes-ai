@@ -1,36 +1,41 @@
 # ComfyUI Agnes AI Extension - Default Configuration
 # ==================================================
-# Get your free API key at: https://platform.agnes-ai.com/
+# 免费 API Key: https://platform.agnes-ai.com/
 #
-# You can set the API key via:
-#   1. This config file (api_key field)
-#   2. Environment variable: AGNES_API_KEY
-#   3. Node input field in ComfyUI (per-node override)
+# 推荐直接在 ComfyUI 中使用「Agnes API Key Config」节点配置：
+# 填写后保存到 api_key_config.json，所有节点自动读取（无需改本文件）。
+#
+# 取值优先级：节点输入框(非空) > api_key_config.json > 环境变量 > 默认值
+# 环境变量：AGNES_API_KEY（通用 Key）、AGNES_API_BASE（接口地址）
 
-api_key: ""  # Set your Agnes API key here, or use AGNES_API_KEY env var
+api_key: ""            # 通用 / 聊天用 API Key（也可用环境变量 AGNES_API_KEY）
+image_api_key: ""      # 图片生成专用 API Key（留空回退到通用 Key）
+video_api_key: ""      # 视频生成专用 API Key（留空回退到通用 Key）
 
-# Default models (can be overridden in each node)
+# 默认模型（配置节点可自定义；也可在 /v1/models 列表中挑选）
 models:
-  chat: agnes-2.0-flash
-  image: agnes-image-2.1-flash
-  video: agnes-video-v2.0
+  chat: agnes-2.5-flash
+  image: agnes-image-2.5-flash
+  video: agnes-video-2.5-flash
 
-# API settings
+# API 设置（可在配置节点中自定义 Base URL，例如自建代理 / 中转地址）
 api:
-  base_url: https://apihub.agnes-ai.com/v1
+  base_url: https://apihub.agnes-ai.com/v1   # 国内网络可换 https://apihub.agnes-ai.cn/v1
   timeout: 300
   video_poll_interval: 10
   video_max_wait: 600
 
-# Image generation defaults
+# 图片生成默认
 image:
   default_size: 1024x1024
   default_n: 1
   max_n: 4
 
-# Video generation defaults
+# 视频生成默认
+# 注意：agnes-video-2.5* 系列自动使用 seconds / 720P / aspect_ratio 参数格式；
+#       agnes-video-v2.0 使用 num_frames(8n+1) / frame_rate / width / height 格式
 video:
-  default_frames: 121    # ~5 seconds at 24fps
+  default_frames: 121    # ~5 秒 @24fps（v2.0 格式）
   default_fps: 24
-  max_frames: 441         # ~18 seconds at 24fps
-  frame_step: 8           # Must satisfy (frames-1) % 8 == 0
+  max_frames: 441         # ~18 秒 @24fps
+  frame_step: 8           # 需满足 (frames-1) % 8 == 0

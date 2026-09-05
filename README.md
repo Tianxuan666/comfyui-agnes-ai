@@ -95,19 +95,64 @@ pip install -r requirements.txt
 ### Agnes Image-to-Video（支持多图/关键帧）
 - 一张图或多张图生成视频动画
 - 支持设置关键帧（start -> end）
+- 支持最多 4 张参考图输入
 - **画质选择**：1K / 2K
 - **宽高比**：1:1, 2:3, 3:4, 4:5, 9:16, 9:21, 3:2, 4:3, 5:4, 16:9, 21:9
-- 可调节帧数（9-441，8n+1 格式）、帧率（8-60fps）
+- **关键帧模式**：normal / keyframes
+- **negative_prompt**：可选，过滤不想要的内容
+- **目标时长**：约 3 秒 / 5 秒 / 10 秒 / 18 秒 / 自定义
+- 可调节帧数（9-441，8n+1 格式）、帧率（1-60fps）、推理步数
+- 提交后按 `video_id` 查询生成结果
 - 输出：`video` (VIDEO) + `resolution` (STRING)
 - 视频保存到 `ComfyUI/output/agnes_videos/` 目录
+
+### 图生视频输入说明
+
+- 单图模式：只填写 `image`
+- 双图过渡：填写 `image` + `end_frame_image`
+- 多图指导：继续填写 `reference_image_3` / `reference_image_4`
+- 关键帧动画：把 `keyframes_mode` 设为 `keyframes`
+
+对应官方接口会发送：
+
+- 单图：`image`
+- 多图：`extra_body.image`
+- 关键帧：`extra_body.mode = "keyframes"`
 
 ### Agnes Text-to-Video
 - 纯文本描述生成视频
 - **画质选择**：1K / 2K
 - **宽高比**：1:1, 2:3, 3:4, 4:5, 9:16, 9:21, 3:2, 4:3, 5:4, 16:9, 21:9
-- 可调节帧数（9-441，8n+1）、帧率（8-60fps）、seed
+- **negative_prompt**：可选，过滤不想要的内容
+- **目标时长**：约 3 秒 / 5 秒 / 10 秒 / 18 秒 / 自定义
+- 可调节帧数（9-441，8n+1）、帧率（1-60fps）、推理步数、seed
+- 提交后按 `video_id` 查询生成结果
 - 输出：`video` (VIDEO) + `resolution` (STRING)
 - 视频保存到 `ComfyUI/output/agnes_videos/` 目录
+
+### 视频时长预设
+
+`seconds = num_frames / frame_rate`
+
+| 目标时长 | 推荐参数 |
+|------|------|
+| 约 3 秒 | `num_frames=81`, `frame_rate=24` |
+| 约 5 秒 | `num_frames=121`, `frame_rate=24` |
+| 约 10 秒 | `num_frames=241`, `frame_rate=24` |
+| 约 18 秒 | `num_frames=441`, `frame_rate=24` |
+
+如果选择 `自定义`，则继续使用节点里手动填写的 `num_frames` 和 `frame_rate`。
+
+### 视频结果查询
+- 推荐使用 `video_id` 查询最终结果
+- 建议轮询间隔：5 秒
+
+```bash
+curl --location --request GET 'https://apihub.agnes-ai.com/agnesapi?video_id=<VIDEO_ID>' \
+  --header 'Authorization: Bearer <API_KEY>'
+```
+
+返回结果中，`status=completed` 时会包含最终的 `video_url`。
 
 ## 视频输出类型
 
@@ -174,6 +219,7 @@ comfyui_agnes_ai/
 - 视频节点输出口支持 ComfyUI 原生 `VIDEO` 类型（v1.7+）
 - 三级检测链：comfy_api VIDEO → VHS_VIDEOINFO → STRING
 - 修复 `remixed_from_video_id` 字段名（API 实际返回的 URL 字段）
+- 视频结果查询改为按 `video_id` 轮询，不再使用 `task_id`
 - VIDEO 类型出错时 raise 而非返回字符串（避免下游 `SaveVideo` 崩溃）
 
 ### v1.4.0 — API 错误处理优化
