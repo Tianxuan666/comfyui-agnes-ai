@@ -20,52 +20,56 @@ from ..api import (
     get_model_default,
 )
 
-# Quality → short-side pixels
+
+# 官方推荐：size 档位 + ratio 宽高比配合使用（而非历史精确尺寸）
 QUALITY_MAP = {
     "1K": 1024,
     "2K": 2048,
+    "3K": 3072,
     "4K": 4096,
 }
 
-# Supported aspect ratios (width:height)
+# 官方支持的全部宽高比（agnes-image-2.5-flash 文档）
 ASPECT_RATIOS = [
     "1:1",
     "2:3",
     "3:4",
-    "4:5",
-    "9:16",
-    "9:21",
-    "3:2",
     "4:3",
-    "5:4",
+    "3:2",
+    "9:16",
     "16:9",
     "21:9",
 ]
 
+# 官方输出尺寸参考表（档位 × 宽高比 → 像素）。
+# 表格有值的用官方值；16:9/3:2/21:9 未列表，按 9:16/2:3 的横置推导
+# （文档示例确认 16:9 的 1K 输出为 1312x736）
+SIZE_TABLE = {
+    "1:1":  {"1K": "1024x1024", "2K": "2048x2048", "3K": "3072x3072", "4K": "4096x4096"},
+    "3:4":  {"1K": "864x1152",  "2K": "1728x2304", "3K": "2592x3456", "4K": "3456x4608"},
+    "4:3":  {"1K": "1152x864",  "2K": "2304x1728", "3K": "3456x2592", "4K": "4608x3456"},
+    "9:16": {"1K": "736x1312",  "2K": "1472x2624", "3K": "2208x3936", "4K": "2944x5248"},
+    "2:3":  {"1K": "832x1248",  "2K": "1664x2496", "3K": "2496x3744", "4K": "3328x4992"},
+    "16:9": {"1K": "1312x736",  "2K": "2624x1472", "3K": "3936x2208", "4K": "5248x2944"},
+    "3:2":  {"1K": "1248x832",  "2K": "2496x1664", "3K": "3744x2496", "4K": "4992x3328"},
+    "21:9": {"1K": "1712x736",  "2K": "3424x1472", "3K": "5136x2208", "4K": "6848x2944"},
+}
+
+# 与官方一致的画幅名（video 用，官方 6 个）
+VIDEO_ASPECT_RATIOS = ["16:9", "21:9", "4:3", "1:1", "3:4", "9:16"]
+
 
 def compute_size(quality: str, aspect_ratio: str) -> str:
-    """
-    Compute a WxH pixel size string from quality level and aspect ratio.
-
-    quality: "1K" / "2K" / "4K" — determines the short-side pixel count.
-    aspect_ratio: "W:H" — e.g. "16:9", "2:3".
-
-    Returns: e.g. "1792x1024"
-    """
+    """查官方尺寸表，返回该档位+宽高比对应的输出像素（如 "1312x736"）。"""
+    row = SIZE_TABLE.get(aspect_ratio)
+    if row and row.get(quality):
+        return row[quality]
     base = QUALITY_MAP.get(quality, 1024)
     w_ratio, h_ratio = map(int, aspect_ratio.split(":"))
-
-    if w_ratio >= h_ratio:
-        height = base
-        width = base * w_ratio // h_ratio
-    else:
-        width = base
-        height = base * h_ratio // w_ratio
-
-    width = max(64, (width // 8) * 8)
-    height = max(64, (height // 8) * 8)
-
+    width = max(64, (base * w_ratio // h_ratio) // 8 * 8)
+    height = max(64, (base * h_ratio // w_ratio) // 8 * 8)
     return f"{width}x{height}"
+
 
 
 class AgnesImageToImage:
@@ -99,13 +103,13 @@ class AgnesImageToImage:
                     "default": get_model_default("image"),
                     "tooltip": "图片生成模型",
                 }),
-                "quality": (["1K", "2K", "4K"], {
+                "quality": (["1K", "2K", "3K", "4K"], {
                     "default": "1K",
-                    "tooltip": "图片质量 / 短边分辨率。1K=1024px，2K=2048px，4K=4096px",
+                    "tooltip": "图片分辨率档位（与宽高比配合）。1K/2K/3K/4K，输出尺寸见官方尺寸表",
                 }),
                 "aspect_ratio": (ASPECT_RATIOS, {
                     "default": "1:1",
-                    "tooltip": "输出宽高比（宽:高）。例如 16:9 横屏，2:3 竖屏",
+                    "tooltip": "输出宽高比（官方支持 8 种：1:1、2:3、3:4、4:3、3:2、9:16、16:9、21:9）",
                 }),
                 "strength": ("FLOAT", {
                     "default": 0.75,
@@ -157,7 +161,7 @@ class AgnesImageToImage:
         if not prompt.strip():
             raise ValueError("Prompt is empty.")
 
-        size = compute_size(quality, aspect_ratio)
+        display_size = compute_size(quality, aspect_ratio)
 
         # Collect all reference images
         ref_imgs = [tensor_to_pil(image)]
@@ -180,7 +184,8 @@ class AgnesImageToImage:
             prompt=full_prompt,
             mode="img2img",
             reference_images=ref_imgs,
-            size=size,
+            size=quality,
+            ratio=aspect_ratio,
             n=n,
             model=model,
         )
@@ -192,4 +197,4 @@ class AgnesImageToImage:
         tensors = [pil_to_tensor(img) for img in pil_images]
         batch = tensors[0] if len(tensors) == 1 else torch.cat(tensors, dim=0)
 
-        return (batch, size)
+        return (batch, display_size)

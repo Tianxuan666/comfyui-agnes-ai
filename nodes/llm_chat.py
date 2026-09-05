@@ -52,6 +52,12 @@ class AgnesLLMChat:
                     "step": 1,
                     "tooltip": "回复的最大 token 数",
                 }),
+                "enable_thinking": ("BOOLEAN", {
+                    "default": False,
+                    "label_on": "开启 - 深度思考模式",
+                    "label_off": "关闭 - 直接回答",
+                    "tooltip": "开启 Thinking 模式（chat_template_kwargs.enable_thinking=true）。\n适合复杂推理 / 编码 / 多步骤任务，响应更慢但更准确。",
+                }),
             },
             "optional": {
                 "system_prompt": ("STRING", {
@@ -71,6 +77,7 @@ class AgnesLLMChat:
         temperature: float = 0.7,
         max_tokens: int = 4096,
         system_prompt: str = "",
+        enable_thinking: bool = False,
     ) -> Tuple[str]:
         if not prompt.strip():
             return ("[Error: Prompt is empty]",)
@@ -93,6 +100,7 @@ class AgnesLLMChat:
                 model=model,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                chat_template_kwargs={"enable_thinking": True} if enable_thinking else None,
             )
             return (response,)
         except Exception as e:

@@ -253,3 +253,42 @@ comfyui_agnes_ai/
 ## 许可证
 
 MIT License
+
+
+---
+
+## 中文说明：Agnes API Key Config 配置节点
+
+> 更新日期：2026-09-05（对照官方文档 agnes-2.5-flash / agnes-image-2.5-flash / agnes-video-2.5-flash）
+
+### 集中配置（保存到 api_key_config.json，运行一次即生效）
+
+| 字段 | 说明 |
+|------|------|
+| `base_url` | 自定义 API 接口地址。默认 `https://apihub.agnes-ai.com/v1`，国内可用 `https://apihub.agnes-ai.cn/v1`，也可填自建代理/中转 |
+| `api_key` | 通用 / 聊天用 Key（也可用环境变量 `AGNES_API_KEY`） |
+| `image_api_key` | 图片生成专用 Key（文生图/图生图节点使用），留空回退通用 Key |
+| `video_api_key` | 视频生成专用 Key（文生视频/图生视频节点使用），留空回退通用 Key |
+| 三个模型下拉框 | 选项来自 `GET /v1/models` 拉取缓存 + 内置默认；勾选"从 /v1/models 拉取模型列表"保存时刷新；可直接输入自定义模型名 |
+| `refresh_models` | 保存时拉取最新模型列表（需刷新浏览器后下拉框出现新选项） |
+| `clear_key` | 清除已保存的 Key 与模型配置（保留模型缓存） |
+
+### 各节点参数说明（官方对齐）
+
+**图片节点（Agnes Text-to-Image / Agnes Image-to-Image）**
+- `quality`：分辨率档位 `1K / 2K / 3K / 4K`（官方推荐与 `ratio` 配合使用）
+- `aspect_ratio`：官方支持 8 种 `1:1 / 2:3 / 3:4 / 4:3 / 3:2 / 9:16 / 16:9 / 21:9`
+- 请求体自动使用 `size=档位 + ratio` 顶层参数、`extra_body.response_format="url"`、图生图 `extra_body.image`（不传 `tags`）
+- 输出 `resolution` 为官方尺寸表对应像素（如 2K×16:9 → 2624x1472）
+
+**视频节点（Agnes Text-to-Video / Agnes Image-to-Video）**
+- 模型 `agnes-video-2.5-flash`（免费）自动使用新参数格式：`seconds`（4–12s）、`size="720P"`、`aspect_ratio`、`seed`、`mode`
+- `aspect_ratio` 官方支持 6 种：`16:9 / 21:9 / 4:3 / 1:1 / 3:4 / 9:16`
+- 图生视频模式对齐官方语义：
+  - 首尾帧控制（keyframes）→ `mode="keyframe"` + `first_frame` / `last_frame`
+  - 图片参考 → `mode="reference"` + `images`（最多 5 张）
+- 轮询使用 `GET /agnesapi?video_id=...&model_name=...`（间隔 2s，官方建议 1-2s），完成后从 `metadata.url` 获取视频
+- 模型 `agnes-video-v2.0`（旧版）保持 `num_frames(8n+1)/frame_rate/width/height` 参数格式不变
+
+**对话节点（Agnes LLM Chat / Agnes Image Reverse Prompt）**
+- `Agnes LLM Chat` 新增 **Thinking 模式开关**（`chat_template_kwargs.enable_thinking`），适合复杂推理/编码任务

@@ -543,8 +543,12 @@ class AgnesClient:
         temperature: float = 0.7,
         max_tokens: int = 4096,
         stream: bool = False,
+        chat_template_kwargs: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """Call the chat completions endpoint."""
+        """Call the chat completions endpoint.
+
+        chat_template_kwargs: 扩展能力，如 {"enable_thinking": True} 开启 Thinking 模式。
+        """
         url = f"{self.base_url}/chat/completions"
         payload = {
             "model": model,
@@ -553,6 +557,8 @@ class AgnesClient:
             "max_tokens": max_tokens,
             "stream": stream,
         }
+        if chat_template_kwargs:
+            payload["chat_template_kwargs"] = chat_template_kwargs
         resp = self._request_with_retry("POST", url, "Chat", json_payload=payload)
 
         data = resp.json()
@@ -573,8 +579,13 @@ class AgnesClient:
         size: str = DEFAULT_SIZE,
         n: int = 1,
         model: str = IMAGE_MODEL,
+        ratio: Optional[str] = None,
     ) -> List[Image.Image]:
-        """Generate images via the Agnes image generation API."""
+        """Generate images via the Agnes image generation API.
+
+        size: 官方推荐档位 "1K"/"2K"/"3K"/"4K"（也兼容 "WxH" 历史精确尺寸）。
+        ratio: 与档位式 size 配合的宽高比（如 "16:9"、"2:3"），官方推荐用法。
+        """
         url = f"{self.base_url}/images/generations"
         payload = {
             "model": model,
@@ -582,13 +593,15 @@ class AgnesClient:
             "size": size,
             "n": n,
         }
+        if ratio:
+            payload["ratio"] = ratio
 
+        # 官方要求：response_format 必须放 extra_body，不要放顶层
+        extra = {"response_format": "url"}
         if mode == "img2img" and reference_images:
             image_uris = [pil_to_base64_uri(img) for img in reference_images]
-            payload["extra_body"] = {
-                "image": image_uris,
-                "response_format": "url",
-            }
+            extra["image"] = image_uris
+        payload["extra_body"] = extra
 
         resp = self._request_with_retry("POST", url, "Image", json_payload=payload)
 
@@ -600,6 +613,16 @@ class AgnesClient:
                 pil_img = download_url_to_pil(image_url)
                 if pil_img:
                     images.append(pil_img)
+            else:
+                # b64_json 兜底（部分网关默认返回 Base64）
+                b64 = item.get("b64_json")
+                if b64:
+                    try:
+                        img_data = base64.b64decode(b64)
+                        pil_img = Image.open(BytesIO(img_data)).convert("RGB")
+                        images.append(pil_img)
+                    except Exception:
+                        pass
 
         if not images:
             raise RuntimeError("[Image 错误] 服务器未返回任何图片，请尝试修改提示词或重试。")
@@ -678,6 +701,7 @@ class AgnesClient:
                 max_wait=max_wait,
                 output_dir=output_dir,
                 extra_body_mode=extra_body_mode,
+                seed=seed,
             )
         return self._generate_video_v20(
             prompt=prompt,
@@ -779,6 +803,7 @@ class AgnesClient:
         max_wait: int,
         output_dir: Optional[str],
         extra_body_mode: Optional[str] = None,
+        seed: Optional[int] = None,
     ) -> Optional[str]:
         # --- Build submission payload ---
         url = f"{self.base_url}/videos"
@@ -798,13 +823,19 @@ class AgnesClient:
         seconds = int(round(num_frames / frame_rate)) if frame_rate else 5
         seconds = max(4, min(12, seconds))
         payload["seconds"] = str(seconds)
+        if seed is not None:
+            payload["seed"] = seed
 
         # mode: text / keyframe / reference
+        # 官方规则：keyframe 用 first_frame/last_frame（首尾帧控制）；
+        #          reference 用 images 数组（图片参考，最多 5 张）
         if reference_images:
             image_uris = [pil_to_base64_uri(img) for img in reference_images[:5]]
-            if len(image_uris) >= 2 and extra_body_mode == "keyframes":
+            if mode == "img2video" and extra_body_mode == "keyframes":
                 payload["mode"] = "keyframe"
-                payload["images"] = image_uris
+                payload["first_frame"] = image_uris[0]
+                if len(image_uris) >= 2:
+                    payload["last_frame"] = image_uris[1]
             else:
                 payload["mode"] = "reference"
                 payload["images"] = image_uris
@@ -830,7 +861,7 @@ class AgnesClient:
 
         # --- Poll for result ---
         status_url = self._video_status_url()
-        poll_interval = 5
+        poll_interval = 2  # 官方建议 1-2 秒查询一次
         elapsed = 0
         attempt = 0
         print(f"[Agnes Video] poll url = {status_url}?video_id={video_id}")
@@ -880,6 +911,13 @@ class AgnesClient:
                                 break
                         if video_url:
                             break
+                if not video_url:
+                    # 2.5 系列文档：任务完成后视频地址在 metadata.url
+                    meta = status_data.get("metadata")
+                    if isinstance(meta, dict):
+                        mv = meta.get("url")
+                        if mv and isinstance(mv, str) and mv.startswith("http"):
+                            video_url = mv
                 if not video_url:
                     # Check result/output sub-object
                     for sub in ("result", "output"):

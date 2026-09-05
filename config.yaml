@@ -22,12 +22,15 @@ models:
 api:
   base_url: https://apihub.agnes-ai.com/v1   # 国内网络可换 https://apihub.agnes-ai.cn/v1
   timeout: 300
-  video_poll_interval: 10
+  video_poll_interval: 2   # 官方建议 1-2 秒查询一次
   video_max_wait: 600
 
 # 图片生成默认
 image:
-  default_size: 1024x1024
+  # 推荐使用档位（1K/2K/3K/4K）+ ratio 宽高比（官方尺寸表见文档），
+  # 也兼容 "WxH" 历史精确尺寸写法（可能被服务端标准化）
+  default_size: 1K
+  default_ratio: 1:1
   default_n: 1
   max_n: 4
 

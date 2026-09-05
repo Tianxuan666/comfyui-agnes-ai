@@ -32,17 +32,12 @@ QUALITY_MAP = {
 
 # Supported aspect ratios (width:height)
 ASPECT_RATIOS = [
-    "1:1",
-    "2:3",
-    "3:4",
-    "4:5",
-    "9:16",
-    "9:21",
-    "3:2",
-    "4:3",
-    "5:4",
     "16:9",
     "21:9",
+    "4:3",
+    "1:1",
+    "3:4",
+    "9:16",
 ]
 
 TARGET_DURATION_PRESETS = {
