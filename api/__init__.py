@@ -563,9 +563,34 @@ class AgnesClient:
 
         data = resp.json()
         try:
-            return data["choices"][0]["message"]["content"]
+            content = data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError):
             raise RuntimeError(f"[Chat 错误] 意外的响应格式: {data}")
+
+        # agnes-2.5-flash 始终先"思考"：max_tokens 是 推理+正文 的总预算。
+        # 预算过小或推理波动时，正文可能为 0。放大预算自动重试一次。
+        if not content.strip():
+            retry_tokens = max(max_tokens * 4, 4096)
+            if max_tokens < retry_tokens:
+                payload["max_tokens"] = retry_tokens
+                resp = self._request_with_retry("POST", url, "Chat", json_payload=payload)
+                data = resp.json()
+                try:
+                    content = data["choices"][0]["message"]["content"] or ""
+                except (KeyError, IndexError):
+                    content = ""
+                if content.strip():
+                    return content
+            # 仍为空：给出可操作的提示（附推理摘要便于排查）
+            reasoning = data.get("choices", [{}])[0].get("message", {}).get("reasoning_content", "")
+            hint = (
+                f"[Agnes 提示] 模型把回复预算全部用在了推理上，正文为空。\n"
+                f"建议：调大 max_tokens（如 4096），或开启 Thinking 模式获取更完整推理。"
+            )
+            if reasoning:
+                hint += f"\n推理摘要：{str(reasoning)[:120]}"
+            return hint
+        return content
 
     # ------------------------------------------------------------------
     # Image Generation
