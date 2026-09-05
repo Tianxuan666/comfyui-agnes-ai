@@ -108,6 +108,33 @@ MIME_MAP = {
 }
 
 
+def audio_tensor_to_base64_uri(audio_dict: dict, sample_rate: int = 16000) -> Optional[str]:
+    """
+    Convert a ComfyUI AUDIO dict (waveform tensor [B, C, L], sample_rate)
+    to a wav data URI — used for Agnes video 'audios' reference input.
+    """
+    import wave as _wave
+    np = _get_np()
+    wf = audio_dict.get("waveform") if isinstance(audio_dict, dict) else None
+    if wf is None:
+        return None
+    arr = wf[0].cpu().numpy()  # [C, L]（取第一批）
+    if arr.ndim == 1:
+        arr = arr[None, :]  # [L] -> [1, L]
+    channels = arr.shape[0]
+    if arr.dtype != np.int16:
+        arr = np.clip(arr.astype(np.float32) * 32767.0, -32768, 32767).astype(np.int16)
+    sr = int(audio_dict.get("sample_rate") or sample_rate)
+    buf = BytesIO()
+    with _wave.open(buf, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(arr.T.astype("<i2").tobytes())  # [L, C] 交织帧
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:audio/wav;base64,{b64}"
+
+
 # ---------------------------------------------------------------------------
 # Helper utilities
 # ---------------------------------------------------------------------------
@@ -687,6 +714,7 @@ class AgnesClient:
         aspect_ratio: Optional[str] = None,
         max_wait: int = 600,
         output_dir: Optional[str] = None,
+        audios: Optional[List[str]] = None,
     ) -> Optional[str]:
         """
         Generate a video via the Agnes video generation API.
@@ -728,6 +756,7 @@ class AgnesClient:
                 output_dir=output_dir,
                 extra_body_mode=extra_body_mode,
                 seed=seed,
+                audios=audios,
             )
         return self._generate_video_v20(
             prompt=prompt,
@@ -830,6 +859,7 @@ class AgnesClient:
         output_dir: Optional[str],
         extra_body_mode: Optional[str] = None,
         seed: Optional[int] = None,
+        audios: Optional[List[str]] = None,
     ) -> Optional[str]:
         # --- Build submission payload ---
         url = f"{self.base_url}/videos"
@@ -853,20 +883,23 @@ class AgnesClient:
             payload["seed"] = seed
 
         # mode: text / keyframe / reference
-        # 官方规则：keyframe 用 first_frame/last_frame（首尾帧控制）；
-        #          reference 用 images 数组（图片参考，最多 5 张）
-        if reference_images:
-            image_uris = [pil_to_base64_uri(img) for img in reference_images[:5]]
-            if mode == "img2video" and extra_body_mode == "keyframes":
-                payload["mode"] = "keyframe"
-                payload["first_frame"] = image_uris[0]
-                if len(image_uris) >= 2:
-                    payload["last_frame"] = image_uris[1]
-            else:
-                payload["mode"] = "reference"
-                payload["images"] = image_uris
-        else:
+        # 官方规则：keyframe 用 first_frame/last_frame（首尾帧控制，不允许 images/audios）；
+        #          reference 用 images（≤5）+ audios；text 不允许任何媒体字段
+        if not reference_images and not audios:
             payload["mode"] = "text"
+        elif mode == "img2video" and extra_body_mode == "keyframes" and not audios:
+            # 首尾帧控制（有音频时不能 keyframe，降级为 reference）
+            image_uris = [pil_to_base64_uri(img) for img in reference_images[:5]]
+            payload["mode"] = "keyframe"
+            payload["first_frame"] = image_uris[0]
+            if len(image_uris) >= 2:
+                payload["last_frame"] = image_uris[1]
+        else:
+            payload["mode"] = "reference"
+            if reference_images:
+                payload["images"] = [pil_to_base64_uri(img) for img in reference_images[:5]]
+            if audios:
+                payload["audios"] = audios
 
         return self._submit_and_poll(payload, model, max_wait, output_dir, mode)
 

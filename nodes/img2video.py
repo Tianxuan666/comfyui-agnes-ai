@@ -24,6 +24,7 @@ from ..api import (
     tensor_to_pil,
     get_available_models,
     get_model_default,
+    audio_tensor_to_base64_uri,
 )
 
 # Quality → short-side pixels
@@ -212,6 +213,9 @@ class AgnesImageToVideo:
                 "reference_image_4": ("IMAGE", {
                     "tooltip": "可选第四张参考图，用于多图引导",
                 }),
+                "audio": ("AUDIO", {
+                    "tooltip": "音频参考（reference 模式）。从 LoadAudio / VHS LoadAudio 接入，\n模型将参考音频的节奏/风格。提供音频时自动使用 reference 模式（官方规则：keyframe 不允许 audios）。",
+                }),
             },
         }
 
@@ -234,6 +238,7 @@ class AgnesImageToVideo:
         end_frame_image=None,
         reference_image_3=None,
         reference_image_4=None,
+        audio=None,
     ) -> Tuple:
         # Runtime fallback: try config file if widget value is empty
         if not api_key.strip():
@@ -260,6 +265,14 @@ class AgnesImageToVideo:
             if reference_image_4 is not None:
                 ref_imgs.append(tensor_to_pil(reference_image_4))
 
+            # 音频参考：ComfyUI AUDIO → wav data URI；提供音频时官方规则要求 reference 模式
+            audio_uris = None
+            if audio is not None:
+                uri = audio_tensor_to_base64_uri(audio)
+                if uri:
+                    audio_uris = [uri]
+            effective_mode = "keyframes" if (keyframes_mode == "keyframes" and not audio_uris) else None
+
             client = get_client("video", api_key)
             video_path = client.generate_video(
                 prompt=prompt.strip(),
@@ -267,7 +280,7 @@ class AgnesImageToVideo:
                 reference_images=ref_imgs,
                 model=model,
                 negative_prompt=negative_prompt,
-                extra_body_mode="keyframes" if keyframes_mode == "keyframes" else None,
+                extra_body_mode=effective_mode,
                 num_frames=num_frames,
                 frame_rate=frame_rate,
                 num_inference_steps=num_inference_steps,
@@ -277,6 +290,7 @@ class AgnesImageToVideo:
                 aspect_ratio=aspect_ratio,
                 max_wait=max_wait_seconds,
                 output_dir=output_dir,
+                audios=audio_uris,
             )
 
             if video_path:
