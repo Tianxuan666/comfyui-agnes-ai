@@ -86,7 +86,8 @@ DEFAULT_MODELS = {
 }
 
 # quality → 2.5 style size token
-V25_SIZE_MAP = {"1K": "720P", "2K": "960P", "4K": "2K"}
+# video-2.5 官方档位：720P / 1080P / 1K / 2K（无 960P）；2K 宽高为对应 720P 的 2 倍
+V25_SIZE_MAP = {"1K": "720P", "2K": "1080P", "4K": "2K"}
 
 # aspect ratios unsupported by 2.5-style video API → nearest supported
 V25_ASPECT_FIX = {
