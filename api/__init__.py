@@ -72,6 +72,54 @@ DEFAULT_VIDEO_FRAMES = 121
 DEFAULT_VIDEO_FPS = 24
 VIDEO_TIMEOUT = 600  # video generation can take 2-5 minutes
 
+# 网关类型缓存：base_url -> "official" / "newapi"（NewAPI 反代：无 video_id，
+# 任务查询 GET /v1/videos/{id}，下载 GET /v1/videos/{id}/content）
+_GATEWAY_CACHE: Dict[str, str] = {}
+
+
+def _newapi_slim_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """NewAPI 兼容精简：只保留官方 2.5/NewAPI 共有字段（去掉 NewAPI 拒收的 size/seconds/n/seed 等）。"""
+    keep = ("model", "prompt", "mode", "aspect_ratio", "images",
+            "first_frame", "last_frame", "audios")
+    return {k: v for k, v in payload.items() if k in keep and v}
+
+
+def _extract_video_url(status_data: Dict[str, Any]) -> Optional[str]:
+    """官方模式：从任务查询响应中提取视频下载 URL（兼容多字段/多层级）。"""
+    video_url = None
+    for key in ("video_url", "url", "output_url", "download_url", "remixed_from_video_id"):
+        val = status_data.get(key)
+        if val and isinstance(val, str) and val.startswith("http"):
+            video_url = val
+            break
+    if not video_url:
+        for item in status_data.get("data", []):
+            for key in ("url", "video_url"):
+                val = item.get(key)
+                if val and isinstance(val, str) and val.startswith("http"):
+                    video_url = val
+                    break
+            if video_url:
+                break
+    if not video_url:
+        meta = status_data.get("metadata")
+        if isinstance(meta, dict):
+            mv = meta.get("url")
+            if mv and isinstance(mv, str) and mv.startswith("http"):
+                video_url = mv
+    if not video_url:
+        for sub in ("result", "output"):
+            obj = status_data.get(sub, {})
+            if isinstance(obj, dict):
+                for key in ("video_url", "url"):
+                    val = obj.get(key)
+                    if val and isinstance(val, str) and val.startswith("http"):
+                        video_url = val
+                        break
+            if video_url:
+                break
+    return video_url
+
 # Purpose → config key prefix
 PURPOSE_KEYS = {
     "chat": "chat_api_key",
@@ -909,23 +957,56 @@ class AgnesClient:
 
     def _submit_and_poll(self, payload: Dict[str, Any], model: str,
                          max_wait: int, output_dir: Optional[str], mode: str) -> Optional[str]:
-        """Submit a video task and poll until completion (or timeout)."""
+        """Submit a video task and poll until completion (or timeout).
+
+        自适应两种网关协议：
+        - official（apihub.agnes-ai.com / .cn）: video_id + GET /agnesapi 轮询 + 响应内 URL 下载
+        - NewAPI 反代: 无 video_id，用 id；轮询 GET /v1/videos/{id}，完成后 GET /v1/videos/{id}/content
+        """
         url = f"{self.base_url}/videos"
-        resp = self._request_with_retry("POST", url, "Video", json_payload=payload, timeout=60)
-        data = resp.json()
+        gateway = _GATEWAY_CACHE.get(self.base_url)
+
+        submit_payload = _newapi_slim_payload(payload) if gateway == "newapi" else payload
+        try:
+            resp = self._request_with_retry("POST", url, "Video", json_payload=submit_payload, timeout=60)
+            data = resp.json()
+        except RuntimeError as e:
+            msg = str(e)
+            # 400 且命中 NewAPI 特征错误 → 判定 NewAPI，精简 payload 重发一次
+            if any(k in msg for k in ("fail_to_fetch_task", "Invalid URL", "invalid_request")):
+                _GATEWAY_CACHE[self.base_url] = "newapi"
+                print("[Agnes Video] 检测到 NewAPI 网关特征，降级精简 payload 重试")
+                resp = self._request_with_retry("POST", url, "Video",
+                                                json_payload=_newapi_slim_payload(payload), timeout=60)
+                data = resp.json()
+            else:
+                raise
         print(f"[Agnes Video] submit response = {data}")
 
-        video_id = data.get("video_id")
+        # 网关探测：官方必须带 video_id；NewAPI 用 id/task_id
+        if gateway is None:
+            if "video_id" in data:
+                gateway = "official"
+            elif data.get("id") or data.get("task_id"):
+                gateway = "newapi"
+            if gateway:
+                _GATEWAY_CACHE[self.base_url] = gateway
+                print(f"[Agnes Video] 网关类型 = {gateway}")
+
+        video_id = data.get("video_id") or data.get("id") or data.get("task_id")
         if not video_id:
-            raise RuntimeError(f"[Video 错误] 服务器未返回 video_id: {data}")
-        print(f"[Agnes Video] video_id = {video_id}")
+            raise RuntimeError(
+                f"[Video 错误] 服务器未返回任务 ID（video_id/id/task_id 均缺失）。\n"
+                f"目标网关可能不是官方 Agnes 端点（如 NewAPI 反代响应不含 video_id）。\n"
+                f"原始响应: {data}"
+            )
+        print(f"[Agnes Video] task id = {video_id}（网关 {gateway}）")
 
         # --- Poll for result ---
         status_url = self._video_status_url()
-        poll_interval = 2  # 官方建议 1-2 秒查询一次
+        poll_interval = 2  # 官方建议 1-2 秒；遇 429 自动退避翻倍
         elapsed = 0
         attempt = 0
-        print(f"[Agnes Video] poll url = {status_url}?video_id={video_id}")
 
         while elapsed < max_wait:
             attempt += 1
@@ -934,18 +1015,30 @@ class AgnesClient:
             elapsed += poll_interval
 
             try:
-                params = {"video_id": video_id}
-                if self._is_v25_style(model):
-                    params["model_name"] = model
-                status_resp = self.session.get(
-                    status_url,
-                    params=params,
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    timeout=30,
-                )
+                if gateway == "newapi":
+                    status_resp = self.session.get(
+                        f"{self.base_url}/videos/{video_id}",
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        timeout=30,
+                    )
+                else:
+                    params = {"video_id": video_id}
+                    if self._is_v25_style(model):
+                        params["model_name"] = model
+                    status_resp = self.session.get(
+                        status_url,
+                        params=params,
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        timeout=30,
+                    )
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
                 continue
 
+            if status_resp.status_code == 429:
+                # 查询限流：轮询间隔退避（官方直连实测也会撞 429）
+                poll_interval = min(poll_interval * 2, 30)
+                print(f"[Agnes Video] poll attempt {attempt} HTTP 429 → 间隔退避至 {poll_interval}s")
+                continue
             if status_resp.status_code != 200:
                 print(f"[Agnes Video] poll attempt {attempt} returned HTTP {status_resp.status_code}")
                 continue
@@ -955,87 +1048,75 @@ class AgnesClient:
             print(f"[Agnes Video] poll attempt {attempt} status = {state}")
 
             if state == "completed":
-                # Try multiple possible locations for the video URL
-                video_url = None
-                for key in ("video_url", "url", "output_url", "download_url", "remixed_from_video_id"):
-                    val = status_data.get(key)
-                    if val and isinstance(val, str) and val.startswith("http"):
-                        video_url = val
-                        break
-                if not video_url:
-                    # Check data array
-                    for item in status_data.get("data", []):
-                        for key in ("url", "video_url"):
-                            val = item.get(key)
-                            if val and isinstance(val, str) and val.startswith("http"):
-                                video_url = val
-                                break
-                        if video_url:
-                            break
-                if not video_url:
-                    # 2.5 系列文档：任务完成后视频地址在 metadata.url
-                    meta = status_data.get("metadata")
-                    if isinstance(meta, dict):
-                        mv = meta.get("url")
-                        if mv and isinstance(mv, str) and mv.startswith("http"):
-                            video_url = mv
-                if not video_url:
-                    # Check result/output sub-object
-                    for sub in ("result", "output"):
-                        obj = status_data.get(sub, {})
-                        if isinstance(obj, dict):
-                            for key in ("video_url", "url"):
-                                val = obj.get(key)
-                                if val and isinstance(val, str) and val.startswith("http"):
-                                    video_url = val
-                                    break
-                        if video_url:
-                            break
+                if gateway == "newapi":
+                    # NewAPI：查询响应不带 url，直接 GET /videos/{id}/content 取 MP4
+                    video_bytes = self._newapi_download(video_id)
+                    if not video_bytes:
+                        raise RuntimeError("[Video 错误] NewAPI 视频文件下载失败（/content 无有效数据）。")
+                else:
+                    video_url = _extract_video_url(status_data)
+                    if not video_url:
+                        resp_dump = str(status_data)
+                        if len(resp_dump) > 600:
+                            resp_dump = resp_dump[:600] + "..."
+                        raise RuntimeError(
+                            f"[Video 错误] 任务状态为 completed，但未找到 video_url。\n"
+                            f"API 原始响应: {resp_dump}"
+                        )
+                    print(f"[Agnes Video] video_url = {video_url}")
+                    video_bytes = download_url_to_bytes(video_url, timeout=120)
+                    if not video_bytes:
+                        raise RuntimeError("[Video 错误] 视频文件下载失败。")
 
-                if not video_url:
-                    # Dump raw response for debugging
-                    resp_dump = str(status_data)
-                    if len(resp_dump) > 600:
-                        resp_dump = resp_dump[:600] + "..."
-                    raise RuntimeError(
-                        f"[Video 错误] 任务状态为 completed，但未找到 video_url。\n"
-                        f"API 原始响应: {resp_dump}"
-                    )
-                print(f"[Agnes Video] video_url = {video_url}")
-
-                # Download and save
-                video_bytes = download_url_to_bytes(video_url, timeout=120)
-                if not video_bytes:
-                    raise RuntimeError("[Video 错误] 视频文件下载失败。")
-
+                # Save
                 save_dir = output_dir if output_dir else tempfile.gettempdir()
                 os.makedirs(save_dir, exist_ok=True)
                 timestamp = int(time.time())
-                filename = f"agnes_video_{mode}_{timestamp}_{video_id[:8]}.mp4"
+                filename = f"agnes_video_{mode}_{timestamp}_{video_id[-8:]}.mp4"
                 save_path = os.path.join(save_dir, filename)
                 with open(save_path, "wb") as f:
                     f.write(video_bytes)
-
                 return save_path
 
             elif state in ("failed", "error"):
                 error_msg = status_data.get("error", "Unknown error")
-                # Clean up nested error dicts
                 if isinstance(error_msg, dict):
                     error_msg = error_msg.get("message", str(error_msg))
-                # Detect common server errors for user-friendly advice
                 hint = ""
                 error_lower = str(error_msg).lower()
                 if "cuda out of memory" in error_lower or "oom" in error_lower:
-                    hint = "\n原因：Agnes 服务器 GPU 显存不足，当前排队人数较多。\n建议：降低画质（1K）或减少帧数后重试。"
+                    hint = "\n原因：Agnes 服务器 GPU 显存不足。\n建议：降低画质（1K）或减少帧数后重试。"
                 elif "no available channel" in error_lower or "503" in error_lower:
                     hint = "\n原因：Agnes 视频模型无可用计算节点。\n建议：稍等 2-5 分钟后重试。"
+                elif "负载饱和" in error_lower or "429" in error_lower:
+                    hint = "\n原因：NewAPI 分组上游负载饱和。\n建议：稍等 20-60 秒后重试（插件会自动退避）。"
                 raise RuntimeError(f"[Video 错误] 视频生成失败: {error_msg}{hint}")
 
+        gw_hint = ""
+        if gateway == "newapi":
+            gw_hint = (
+                "\n（NewAPI 网关排队较长：实测单条约 10+ 分钟，排队为主；"
+                "建议把视频节点的 max_wait_seconds 调大到 1500-1800）"
+            )
         raise TimeoutError(
-            f"[Video 错误] 视频生成超时（已等待 {max_wait} 秒，video_id: {video_id}）。\n"
-            f"建议：减少帧数或稍后重试。"
+            f"[Video 错误] 视频生成超时（已等待 {max_wait} 秒，task id: {video_id}）。\n"
+            f"建议：减少帧数或稍后重试。{gw_hint}"
         )
+
+    def _newapi_download(self, video_id: str) -> Optional[bytes]:
+        """NewAPI：GET /v1/videos/{id}/content 取视频二进制。"""
+        try:
+            r = self.session.get(
+                f"{self.base_url}/videos/{video_id}/content",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=120,
+            )
+            if r.status_code == 200 and r.content:
+                return r.content
+            print(f"[Agnes Video] /content 下载 HTTP {r.status_code}")
+        except Exception as e:
+            print(f"[Agnes Video] /content 下载异常: {str(e)[:120]}")
+        return None
 
     def _video_status_url(self) -> str:
         """Root-domain agnesapi endpoint derived from base_url."""
