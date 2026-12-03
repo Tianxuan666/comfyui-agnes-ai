@@ -7,8 +7,8 @@ ComfyUI 自定义节点插件，让你在 ComfyUI 中直接调用 Agnes AI 的�
 | 节点名称 | 功能 | 模型 |
 |---------|------|------|
 | **Agnes API Key Config** | 🔑 持久化保存 API Key（推荐首次运行） | — |
-| **Agnes LLM Chat** | LLM 文本对话 | agnes-2.0-flash |
-| **Agnes Image Reverse Prompt** | 图像反推提示词 | agnes-2.0-flash (vision) |
+| **Agnes LLM Chat** | LLM 文本对话 | agnes-2.5-flash |
+| **Agnes Image Reverse Prompt** | 图像反推提示词 | agnes-2.5-flash (vision) |
 | **Agnes Image-to-Image** | 图生图 / 图片编辑（支持多图输入） | agnes-image-2.1-flash |
 | **Agnes Text-to-Image** | 文生图 | agnes-image-2.1-flash |
 | **Agnes Image-to-Video** | 图生视频（支持多图/关键帧） | agnes-video-v2.0 |
@@ -16,21 +16,30 @@ ComfyUI 自定义节点插件，让你在 ComfyUI 中直接调用 Agnes AI 的�
 
 ## 安装方法
 
-### 方法一：Git 克隆
+### 方法一：ComfyUI-Manager 安装（推荐）
+
+1. 打开 ComfyUI → 右上角 **Manager** 按钮
+2. 选择 **「Install via Git URL」**
+3. 粘贴仓库地址：
+   ```
+   https://github.com/Tianxuan666/comfyui-agnes-ai
+   ```
+4. 点击安装，完成后重启 ComfyUI 即可
+
+### 方法二：Git 克隆
 
 ```bash
 cd ComfyUI/custom_nodes
-git clone https://github.com/yourusername/comfyui_agnes_ai.git
-cd comfyui_agnes_ai
+git clone https://github.com/Tianxuan666/comfyui-agnes-ai.git
+cd comfyui-agnes-ai
 pip install -r requirements.txt
 ```
 
-### 方法二：手动安装
+### 方法三：手动安装
 
-1. 下载此插件文件夹
-2. 将其放入 `ComfyUI/custom_nodes/` 目录
-3. 安装依赖：`pip install -r requirements.txt`
-4. 重启 ComfyUI
+1. 下载本仓库 ZIP 并解压到 `ComfyUI/custom_nodes/` 目录（文件夹名保持 `comfyui-agnes-ai`）
+2. 安装依赖：`pip install -r requirements.txt`
+3. 重启 ComfyUI
 
 ## 获取 API Key
 

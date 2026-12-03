@@ -12,7 +12,7 @@ Provides 7 custom nodes to call Agnes AI models within ComfyUI:
 - AgnesTextToVideo      : Text-to-video generation
 
 Author: ComfyUI Agnes AI Plugin
-Version: 1.1.0
+Version: 1.2.0
 """
 
 import os

@@ -1,0 +1,20 @@
+[project]
+name = "comfyui-agnes-ai"
+description = "ComfyUI 自定义节点：在 ComfyUI 中直接调用 Agnes AI 全模态模型（文本对话 / 文生图 / 图生图 / 文生视频 / 图生视频 / 图像反推）"
+version = "1.2.0"
+license = { text = "MIT" }
+readme = "README.md"
+authors = [{ name = "Tianxuan666" }]
+keywords = ["comfyui", "agnes-ai", "text-to-image", "image-to-image", "text-to-video", "image-to-video", "llm"]
+dependencies = [
+    "requests>=2.28.0",
+    "Pillow>=9.0.0",
+]
+
+[project.urls]
+Repository = "https://github.com/Tianxuan666/comfyui-agnes-ai"
+
+[tool.comfy]
+PublisherId = "tianxuan666"
+DisplayName = "ComfyUI Agnes AI"
+Icon = ""
