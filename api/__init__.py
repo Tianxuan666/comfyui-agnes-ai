@@ -481,7 +481,12 @@ def get_available_models(purpose: str = "chat") -> List[str]:
     """
     defaults = DEFAULT_MODELS.get(purpose, [CHAT_MODEL])
     cached = _load_models_from_config(purpose)
+    # 当前配置已保存的该用途模型值（始终置顶，避免缓存失效时用户已选模型
+    # 不在枚举里触发 ComfyUI 的 "Value not in list" 验证失败）
+    saved = (_load_config_from_file().get(f"{purpose}_model") or "").strip()
     merged: List[str] = []
+    if saved and saved not in merged:
+        merged.append(saved)
     for mid in list(cached) + list(defaults):
         if _model_matches_purpose(mid, purpose) and mid not in merged:
             merged.append(mid)
