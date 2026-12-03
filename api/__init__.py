@@ -488,8 +488,10 @@ def get_available_models(purpose: str = "chat") -> List[str]:
     """
     Get the dropdown model list for a purpose.
 
-    仅来自：远程 /v1/models 缓存列表 + 配置已保存的该用途模型值（置顶）。
-    不再混入内置默认模型（DEFAULT_MODELS）——下拉只显示网关实际存在的模型。
+    优先：远程 /v1/models 缓存列表 + 配置已保存的该用途模型值（置顶）。
+    兜底：完全没有远程缓存和已保存值时，回退内置默认列表（DEFAULT_MODELS），
+    否则 default 值（DEFAULT_MODELS[0]）不在空列表里，会触发 ComfyUI
+    "无效输入 / Value not in list" 验证失败（尤其是重装插件后配置文件丢失时）。
     """
     cached = _load_models_from_config(purpose)
     # 当前配置已保存的该用途模型值（始终置顶，避免缓存失效时用户已选模型
@@ -501,6 +503,8 @@ def get_available_models(purpose: str = "chat") -> List[str]:
     for mid in cached:
         if _model_matches_purpose(mid, purpose) and mid not in merged:
             merged.append(mid)
+    if not merged:
+        merged = list(DEFAULT_MODELS.get(purpose, [CHAT_MODEL]))
     return merged
 
 
