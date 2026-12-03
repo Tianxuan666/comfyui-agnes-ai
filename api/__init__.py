@@ -347,18 +347,28 @@ def get_api_key(purpose: Optional[str] = None) -> str:
     """
     Get the API key for a given purpose.
     Priority: purpose-specific config key (chat/image/video) > general api_key > env.
+
+    注意：配置文件是持久真相源，优先于内存缓存 _GLOBAL_CONFIG。
+    （_GLOBAL_CONFIG 只在进程启动时合并一次文件，之后文件被外部更新时不会同步，
+    若优先读内存会拿到过期旧值导致 401。）env AGNES_API_KEY 仍为最高优先级。
     """
     loaded = _load_config_from_file()
     if purpose in PURPOSE_KEYS:
         cfg_key = PURPOSE_KEYS[purpose]
-        key = (_GLOBAL_CONFIG.get(cfg_key) or "").strip()
+        # 文件优先，内存缓存兜底
+        key = (loaded.get(cfg_key) or "").strip()
         if not key:
-            key = (loaded.get(cfg_key) or "").strip()
+            key = (_GLOBAL_CONFIG.get(cfg_key) or "").strip()
         if key:
             return key
-    key = (_GLOBAL_CONFIG.get("api_key") or "").strip()
+    # 通用：文件 > env > 内存。
+    # （配置文件是用户在配置节点显式填写的权威值；env 常是装第三方 skill 时遗留的
+    #  过时 key，若 env 优先会遮蔽文件有效 key 导致 401。）
+    key = (loaded.get("api_key") or "").strip()
     if not key:
-        key = (loaded.get("api_key") or "").strip()
+        key = (os.environ.get("AGNES_API_KEY") or "").strip()
+    if not key:
+        key = (_GLOBAL_CONFIG.get("api_key") or "").strip()
     return key or ""
 
 
