@@ -185,8 +185,15 @@ class AgnesAPIKeyConfig:
         if refresh_models:
             try:
                 counts = []
-                for purp, label in (("chat", "对话"), ("image", "图片"), ("video", "视频")):
-                    ms = fetch_models_list(base_url=base_url, force=True, purpose=purp)
+                # 关键：用「用户刚填的 key」拉取。此时新 key 尚未写盘，
+                # 若靠 fetch 内部 get_api_key 读磁盘会拿到旧值/空值导致拉取失败。
+                _chat_key = (api_key or cfg.get("api_key", "")).strip()
+                _image_key = (image_api_key or cfg.get("image_api_key", "") or _chat_key).strip()
+                _video_key = (video_api_key or cfg.get("video_api_key", "") or _chat_key).strip()
+                for purp, label, k in (("chat", "对话", _chat_key),
+                                       ("image", "图片", _image_key),
+                                       ("video", "视频", _video_key)):
+                    ms = fetch_models_list(key=k, base_url=base_url, force=True, purpose=purp)
                     counts.append(f"{label} {len(ms)}")
                 # fetch 内部已把 models_{purpose} 写盘，这里合并回 cfg，避免随后 save_config_file(cfg) 覆盖
                 _latest = _load_config_from_file()
