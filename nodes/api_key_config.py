@@ -168,10 +168,11 @@ class AgnesAPIKeyConfig:
             return ("[Error] Base URL 必须以 http:// 或 https:// 开头。", "", "")
 
         cfg["base_url"] = base_url
-        cfg["api_key"] = api_key
+        # 空输入保留原值，避免 UI 留空误清空已保存的 Key（真正清空请用 clear_key 模式）
+        cfg["api_key"] = api_key or cfg.get("api_key", "")
         cfg["chat_api_key"] = (cfg.get("chat_api_key") or "").strip()  # 保留原值
-        cfg["image_api_key"] = image_api_key
-        cfg["video_api_key"] = video_api_key
+        cfg["image_api_key"] = image_api_key or cfg.get("image_api_key", "")
+        cfg["video_api_key"] = video_api_key or cfg.get("video_api_key", "")
         if chat_model:
             cfg["chat_model"] = chat_model
         if image_model:
@@ -179,16 +180,25 @@ class AgnesAPIKeyConfig:
         if video_model:
             cfg["video_model"] = video_model
 
-        # 拉取模型列表（可选）
+        # 拉取模型列表（可选）：按用途分别用对应 key 拉取，三类下拉各自读到正确列表
         fetched_info = ""
         if refresh_models:
             try:
-                models = fetch_models_list(key=api_key or image_api_key or video_api_key,
-                                           base_url=base_url, force=True)
-                if models:
-                    fetched_info = ("\n[模型列表] 已从 /v1/models 拉取 %d 个模型并缓存（请刷新浏览器查看下拉新选项）。" % len(models))
-                else:
-                    fetched_info = "\n[模型列表] 拉取失败：接口无返回或 Key 无效（可稍后手动刷新，不影响保存）。"
+                counts = []
+                for purp, label in (("chat", "对话"), ("image", "图片"), ("video", "视频")):
+                    ms = fetch_models_list(base_url=base_url, force=True, purpose=purp)
+                    counts.append(f"{label} {len(ms)}")
+                # fetch 内部已把 models_{purpose} 写盘，这里合并回 cfg，避免随后 save_config_file(cfg) 覆盖
+                _latest = _load_config_from_file()
+                for _p in ("chat", "image", "video"):
+                    _k = f"models_{_p}"
+                    if _k in _latest:
+                        cfg[_k] = _latest[_k]
+                if "models_fetched_at" in _latest:
+                    cfg["models_fetched_at"] = _latest["models_fetched_at"]
+                fetched_info = ("\n[模型列表] 已按用途从 /v1/models 分别拉取并缓存："
+                                + "、".join(counts)
+                                + "（请刷新浏览器查看下拉新选项）。")
             except Exception as e:
                 fetched_info = "\n[模型列表] 拉取异常：" + str(e)[:200]
 
@@ -198,9 +208,9 @@ class AgnesAPIKeyConfig:
 
         # 热更新内存配置，运行时节点立即生效
         _GLOBAL_CONFIG["base_url"] = base_url
-        _GLOBAL_CONFIG["api_key"] = api_key
-        _GLOBAL_CONFIG["image_api_key"] = image_api_key
-        _GLOBAL_CONFIG["video_api_key"] = video_api_key
+        _GLOBAL_CONFIG["api_key"] = api_key or cfg.get("api_key", "")
+        _GLOBAL_CONFIG["image_api_key"] = image_api_key or cfg.get("image_api_key", "")
+        _GLOBAL_CONFIG["video_api_key"] = video_api_key or cfg.get("video_api_key", "")
         _GLOBAL_CONFIG["chat_api_key"] = cfg.get("chat_api_key", "")
         _GLOBAL_CONFIG["chat_model"] = chat_model or CHAT_MODEL
         _GLOBAL_CONFIG["image_model"] = image_model or IMAGE_MODEL
@@ -208,10 +218,12 @@ class AgnesAPIKeyConfig:
 
         summary = (
             "Base URL：" + base_url + "\n"
-            "通用/聊天 Key：" + (_mask(api_key) or _mask(cfg.get("chat_api_key", ""))) + "\n"
-            "图片 Key：" + (_mask(image_api_key) or _mask(api_key)) + "\n"
-            "视频 Key：" + (_mask(video_api_key) or _mask(api_key)) + "\n"
-            "模型：" + chat_model + " / " + image_model + " / " + video_model
+            "通用/聊天 Key：" + (_mask(cfg.get("api_key", "")) or _mask(cfg.get("chat_api_key", ""))) + "\n"
+            "图片 Key：" + (_mask(cfg.get("image_api_key", "")) or _mask(cfg.get("api_key", ""))) + "\n"
+            "视频 Key：" + (_mask(cfg.get("video_api_key", "")) or _mask(cfg.get("api_key", ""))) + "\n"
+            "模型：" + (chat_model or cfg.get("chat_model", "")) + " / "
+            + (image_model or cfg.get("image_model", "")) + " / "
+            + (video_model or cfg.get("video_model", ""))
         )
         status = (
             "[OK] 配置已保存到 " + os.path.basename(CONFIG_FILE) + "。"

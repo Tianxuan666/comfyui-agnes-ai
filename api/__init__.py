@@ -273,7 +273,7 @@ _GLOBAL_CONFIG: Dict[str, Any] = {
 }
 
 # In-memory model list cache (fetched from /v1/models)
-_MODELS_CACHE: List[str] = []
+_MODELS_CACHE: Dict[str, List[str]] = {}
 
 
 def _load_config_from_file() -> Dict[str, Any]:
@@ -398,16 +398,24 @@ def _model_matches_purpose(model_id: str, purpose: str) -> bool:
     return purpose == "chat"  # everything else is treated as a text model
 
 
-def _load_models_from_config() -> List[str]:
-    """Read the cached model list from api_key_config.json (if any)."""
+def _load_models_from_config(purpose: Optional[str] = None) -> List[str]:
+    """Read the cached model list from api_key_config.json (if any).
+
+    purpose 提供时读取 models_{purpose}（如 models_image / models_video），
+    兼容旧数据回退到 models 单列表。
+    """
     global _MODELS_CACHE
-    if _MODELS_CACHE:
-        return _MODELS_CACHE
+    if purpose:
+        if _MODELS_CACHE.get(purpose):
+            return _MODELS_CACHE[purpose]
+        loaded = _load_config_from_file()
+        models = loaded.get(f"models_{purpose}") or loaded.get("models") or []
+        result = [m for m in models if isinstance(m, str) and m] if isinstance(models, list) else []
+        _MODELS_CACHE[purpose] = result
+        return result
     loaded = _load_config_from_file()
     models = loaded.get("models") or []
-    if isinstance(models, list):
-        _MODELS_CACHE = [m for m in models if isinstance(m, str) and m]
-    return _MODELS_CACHE
+    return [m for m in models if isinstance(m, str) and m] if isinstance(models, list) else []
 
 
 # 模块加载时合并一次配置文件（需在 _load_models_from_config 定义之后）
@@ -415,18 +423,22 @@ _merge_config_into_global()
 
 
 def fetch_models_list(key: Optional[str] = None, base_url: Optional[str] = None,
-                      force: bool = False) -> List[str]:
+                      force: bool = False, purpose: str = "chat") -> List[str]:
     """
     Fetch the model list from {base}/models and cache it into the config file.
+
+    purpose 决定用哪个 key（chat→chat_api_key、image→image_api_key、video→video_api_key，
+    空则回退通用 api_key），结果存到 models_{purpose}，让三类下拉各自读到正确列表。
 
     Returns the model id list (empty on failure — callers should fall back
     to the built-in defaults).
     """
     global _MODELS_CACHE
-    if not force and _MODELS_CACHE:
-        return _MODELS_CACHE
+    if not force and _MODELS_CACHE.get(purpose):
+        return _MODELS_CACHE[purpose]
 
-    key = key or get_api_key("chat") or get_api_key()
+    # 按用途取 key：image 用 image_api_key、video 用 video_api_key、chat 用 chat_api_key（回退通用）
+    key = (key or "").strip() or get_api_key(purpose) or get_api_key()
     base = (base_url or get_base_url()).rstrip("/")
     if not key:
         return []
@@ -436,7 +448,7 @@ def fetch_models_list(key: Optional[str] = None, base_url: Optional[str] = None,
         resp = requests.get(
             url,
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            timeout=20,
+            timeout=5,  # 模型列表拉取应快速失败，不阻塞配置保存
         )
         if resp.status_code != 200:
             return []
@@ -454,9 +466,9 @@ def fetch_models_list(key: Optional[str] = None, base_url: Optional[str] = None,
 
     # Cache into config file so dropdowns can read it offline.
     if models:
-        _MODELS_CACHE = models
+        _MODELS_CACHE[purpose] = models
         loaded = _load_config_from_file()
-        loaded["models"] = models
+        loaded[f"models_{purpose}"] = models
         loaded["models_fetched_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         save_config_file(loaded)
     return models
@@ -468,7 +480,7 @@ def get_available_models(purpose: str = "chat") -> List[str]:
     Merge: cached /v1/models list + built-in defaults (dedup, purpose-filtered).
     """
     defaults = DEFAULT_MODELS.get(purpose, [CHAT_MODEL])
-    cached = _load_models_from_config()
+    cached = _load_models_from_config(purpose)
     merged: List[str] = []
     for mid in list(cached) + list(defaults):
         if _model_matches_purpose(mid, purpose) and mid not in merged:
